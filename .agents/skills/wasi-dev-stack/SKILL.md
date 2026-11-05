@@ -88,3 +88,14 @@ banner instead of hard-coding them.
   passes.
 - `cargo run -p oidc-wasm-dev -- smoke` succeeds for runtime-affecting
   changes, and `runtime-test` for P3 HTTP / database changes.
+
+## Local storage lifecycle
+
+Apply [local resource hygiene](../../references/local-resource-hygiene.md)
+when operating or changing this CLI. Add disk-budget preflight and a resource
+receipt to the existing controller when implementing them; do not invent
+already-supported cleanup flags or another launcher. Keep persistent labelled
+volumes on stop/smoke/restart. Track and remove disposable test volumes separately,
+including startup failure and stale-run recovery; verify exact ownership before
+removal. Reuse healthy stacks and unchanged artifacts. Report actual free space
+on Linux and the Windows backing drive before large builds/downloads.

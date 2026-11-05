@@ -36,3 +36,13 @@ Run Rust validation in WSL, not Windows PowerShell. Convert the repository path 
 4. Inspect `git diff --check`, dependency manifest diffs, and `git status --short` before reporting completion.
 
 Summarize direct version changes, lockfile refreshes, validation results, and any remaining advisories or incompatibilities.
+
+## Local storage lifecycle
+
+Read [local resource hygiene](../../references/local-resource-hygiene.md)
+before the build/validation matrix. Resolve and reuse the effective Cargo
+target path; check both Linux and the Windows backing volume before large
+writes. Do not multiply build directories, rebuild unchanged dependencies, or
+clean shared targets/toolchains to make room. Container-backed checks also need
+an exact disposable-resource ledger and verified volume teardown, including
+failure/interruption recovery. Report missing automatic guards as missing.

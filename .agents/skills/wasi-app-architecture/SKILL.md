@@ -130,3 +130,10 @@ packaged, or configured.
 - Are error responses generic, with details logged?
 - Do new frontend files follow the lit-html component pattern with no new
   framework?
+
+## Local storage lifecycle
+
+For build configuration, fixture design and development lifecycle work, read
+[local resource hygiene](../../references/local-resource-hygiene.md). Keep
+Cargo artifact retention separate from persistent application/model data, and
+design explicit ownership and cleanup for both test containers and their volumes.

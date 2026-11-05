@@ -70,3 +70,12 @@ This is the **OpenID Connect WASI Hub** — an identity provider built in Rust w
 - `pg_client`: https://github.com/Djudicael/pg_client
 - `djmxcreation_backend` (WASI pattern): https://github.com/Djudicael/djmxcreation_backend/tree/main/crates/djmxcreation-backend-wasi
 - `djmxcreation_backend` (front pattern): https://github.com/Djudicael/djmxcreation_backend/tree/main/front
+
+## Local storage lifecycle
+
+Before substantial builds, container-backed tests, model downloads, or local
+lifecycle changes, follow [.agents/references/local-resource-hygiene.md](.agents/references/local-resource-hygiene.md).
+Track disposable test containers AND volumes, prove cleanup after failures and
+interruptions, preserve persistent stack data, and budget the actual Cargo
+target filesystem plus the Windows volume backing WSL. These instructions do
+not imply that missing controller guards or cleanup mechanisms are implemented.

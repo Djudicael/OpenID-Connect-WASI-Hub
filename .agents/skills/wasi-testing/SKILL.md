@@ -36,8 +36,9 @@ description: Test and verify the OpenID Connect WASI Hub (WASI 0.3 / P3 async co
 ## Integration tests (`tests/integration`)
 
 - `harness.rs` starts **one** `postgres:16-alpine` container per test process
-  (`tokio::sync::OnceCell`), removes stale containers from earlier runs, and
-  migrates a template database `oidc_hub_test`.
+  (`tokio::sync::OnceCell`) and migrates a template database `oidc_hub_test`.
+  Its stale-container cleanup attempt is not proof that containers or their
+  volumes disappeared: verify actual labels and resource identities as below.
 - `TestApp::new()` creates an isolated database per app with
   `CREATE DATABASE … WITH TEMPLATE = 'oidc_hub_test'`, builds the app with
   `app_router_with_config(config)`, serves it on a random port, and exposes
@@ -109,3 +110,16 @@ and why. Do not weaken assertions to make a test pass.
 
 Dependabot covers GitHub Actions, Cargo, and `front/admin` npm. Follow
 `update-dependencies` for upgrades.
+
+## Local storage lifecycle
+
+Read [local resource hygiene](../../references/local-resource-hygiene.md)
+before container-backed tests or changing fixtures. Record every implicit image
+VOLUME as well as each container. A static OnceCell/Lazy does not run container
+destructors at process exit. Require explicit teardown and scoped stale-run
+recovery, with actual container AND volume disappearance checked after success,
+failure and cancellation. Preserve persistent dev-stack data and parallel runs;
+do not assume a rustainers label exists or use image/database names as ownership.
+Lifecycle changes need repeated-run and failure/recovery evidence, not only a
+passing functional test. This requirement is not a claim that existing fixtures
+already satisfy it.

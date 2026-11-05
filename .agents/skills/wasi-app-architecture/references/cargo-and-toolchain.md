@@ -84,3 +84,13 @@ Avoid forking crates. If a dependency panics under WASI, first look for a
 feature flag or a wasm-friendly alternative. If a patch is unavoidable, use
 `[patch.crates-io]` pointing to a crate inside the repository, document the
 reason, and list removal conditions.
+
+## Local storage lifecycle
+
+Follow [local resource hygiene](../../../references/local-resource-hygiene.md).
+Reuse the effective target directory and pinned toolchain. Native, WASI,
+debug/release and feature variants all contribute to its footprint. Choose
+reduced dependency debug information or disabled incremental compilation only
+for a deliberate suitable profile; preserve diagnostics and benchmark settings.
+Never change global Cargo settings or routinely clean and rebuild to hide a
+missing retention policy. WSL /tmp still consumes the backing Windows disk.
