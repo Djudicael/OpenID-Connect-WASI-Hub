@@ -2,18 +2,24 @@
 
 [Documentation home](README.md) · [Backend service authentication](use-cases/backend-service.md)
 
-The Hub publishes both RSA and Ed25519 public keys in its global and per-realm
-JWKS. Publishing an Ed25519 key does not by itself make access tokens use it:
-the default remains RS256 for compatibility with existing resource servers.
+The Hub publishes RSA and Ed25519 public keys in its global and per-realm JWKS,
+and also publishes an Algorithm Key Pair (`kty: "AKP"`, `alg: "ML-DSA-65"`)
+post-quantum public key whenever an ML-DSA-65 signing key is configured
+(generated automatically for newly created realms, or supplied globally via
+`OIDC_MLDSA65_KEY` and optional `OIDC_MLDSA65_KID`). Publishing an Ed25519 or
+ML-DSA-65 key does not by itself make access tokens use it: the default remains
+`RS256` for compatibility with existing resource servers.
 
 Set the following on every native or WASI Hub instance before starting it to
-issue Ed25519 access tokens:
+issue Ed25519 or FIPS 204 ML-DSA-65 access tokens:
 
 ```text
 OIDC_ACCESS_TOKEN_SIGNING_ALG=EdDSA
+# or, for FIPS 204 post-quantum access tokens (opt-in):
+# OIDC_ACCESS_TOKEN_SIGNING_ALG=ML-DSA-65
 ```
 
-Accepted values are exactly `RS256` and `EdDSA`. An absent setting uses `RS256`;
+Accepted values are exactly `RS256`, `EdDSA`, and `ML-DSA-65`. An absent setting uses `RS256`;
 an invalid value is rejected when the token service is constructed. Configure
 the same value across replicas and restart them consistently. This setting
 applies to access tokens across this Hub instance, including realm-specific

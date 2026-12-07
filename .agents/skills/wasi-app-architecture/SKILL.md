@@ -44,7 +44,7 @@ explicit option. Prefer small, flat modules. Avoid clever generics.
 | PostgreSQL | `wasi-pg-client` latest (`0.3.0`, P3 async sockets, PQC TLS via `aws-lc-rs`) | `wasi-pg-client` + `tokio-transport` |
 | Errors | `oidc_core::OidcError` (`thiserror`), `anyhow` only in binaries/tooling | same |
 | Serialization | `serde`, `serde_json`, `serde_urlencoded` | same |
-| IDs / time | `uuid` (v4/v7), `chrono` | same |
+| IDs / time | `uuid` (v4/v7), `jiff` (`1.x`) | same |
 | Logging | `tracing` + `tracing-subscriber` (env-filter, json) | same |
 | Async traits | `async-trait` | same |
 | Test containers | — | `rustainers` (Podman) |

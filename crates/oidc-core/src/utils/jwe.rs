@@ -1,13 +1,14 @@
 //! JWE (JSON Web Encryption) utilities for encrypting and decrypting ID tokens.
 //!
 //! Supports:
-//! - `dir` algorithm with A256GCM content encryption (shared symmetric key)
-//! - `RSA-OAEP-256` algorithm with A256GCM content encryption (RSA key wrapping)
+//! - `dir` algorithm with A256GCM content encryption (shared symmetric key, quantum-resistant)
+//! - `ML-KEM-768` algorithm with A256GCM content encryption (FIPS 203 post-quantum KEM key wrapping)
+//! - `RSA-OAEP-256` algorithm with A256GCM content encryption (classical RSA key wrapping; legacy)
 //!
 //! JWE compact serialization format:
 //! `base64url(header).base64url(encrypted_key).base64url(iv).base64url(ciphertext).base64url(auth_tag)`
 
-use aes_gcm::aead::Aead;
+use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -280,6 +281,184 @@ pub fn decrypt_jwe_rsa_oaep_256(jwe: &str, rsa_private_key_pem: &str) -> Result<
         .map_err(|e| OidcError::Internal(format!("Decrypted payload is not valid UTF-8: {e}")))
 }
 
+/// Generate an ML-KEM-768 keypair encoded as `(private_pkcs8_pem, public_spki_pem)`.
+pub fn generate_ml_kem_768_keypair_pem() -> Result<(String, String), OidcError> {
+    use ml_kem::{DecapsulationKey, MlKem768, Seed};
+    use pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+
+    let mut seed_bytes = [0u8; 64];
+    getrandom::fill(&mut seed_bytes)
+        .map_err(|e| OidcError::Internal(format!("getrandom failed: {e}")))?;
+    let dk = DecapsulationKey::<MlKem768>::from_seed(Seed::from(seed_bytes));
+    let ek = dk.encapsulation_key();
+
+    let priv_pem = dk
+        .to_pkcs8_pem(LineEnding::LF)
+        .map_err(|e| OidcError::Internal(format!("ML-KEM-768 private PEM encode failed: {e}")))?
+        .to_string();
+    let pub_pem = ek
+        .to_public_key_pem(LineEnding::LF)
+        .map_err(|e| OidcError::Internal(format!("ML-KEM-768 public PEM encode failed: {e}")))?;
+    Ok((priv_pem, pub_pem))
+}
+
+/// Encrypt a payload using compact JWE with `ML-KEM-768` (FIPS 203) key encapsulation
+/// and `A256GCM` content encryption.
+///
+/// The recipient public key must be an ML-KEM-768 SPKI PEM.
+/// The 32-byte CEK is derived via HKDF-SHA256 from the ML-KEM shared secret bound
+/// to the base64url protected header, and the protected header is authenticated as
+/// AES-256-GCM AAD per RFC 7516 §5.1.
+pub fn encrypt_jwe_ml_kem_768(
+    payload: &str,
+    ml_kem_public_key_pem: &str,
+) -> Result<String, OidcError> {
+    use ml_kem::{B32, EncapsulationKey, MlKem768};
+    use pkcs8::DecodePublicKey;
+
+    let ek = EncapsulationKey::<MlKem768>::from_public_key_pem(ml_kem_public_key_pem)
+        .map_err(|e| OidcError::InvalidInput(format!("Invalid ML-KEM-768 public key PEM: {e}")))?;
+
+    let header = json!({
+        "alg": "ML-KEM-768",
+        "enc": "A256GCM",
+        "typ": "JWT"
+    });
+    let header_b64 = URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(&header).map_err(|e| OidcError::Internal(e.to_string()))?);
+
+    let mut m_bytes = [0u8; 32];
+    getrandom::fill(&mut m_bytes)
+        .map_err(|e| OidcError::Internal(format!("getrandom failed: {e}")))?;
+    let (kem_ct, shared_secret) = ek.encapsulate_deterministic(&B32::from(m_bytes));
+    let enc_key_b64 = URL_SAFE_NO_PAD.encode(kem_ct.as_slice());
+
+    let cek = crate::utils::hkdf_sha256_32(
+        b"oidc-hub:jwe:ML-KEM-768:A256GCM",
+        shared_secret.as_slice(),
+        header_b64.as_bytes(),
+    );
+
+    let mut iv = [0u8; 12];
+    getrandom::fill(&mut iv).map_err(|e| OidcError::Internal(format!("getrandom failed: {e}")))?;
+    let iv_b64 = URL_SAFE_NO_PAD.encode(iv);
+
+    let cipher = Aes256Gcm::new_from_slice(&cek)
+        .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
+    let nonce = Nonce::from(iv);
+    let ciphertext = cipher
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: payload.as_bytes(),
+                aad: header_b64.as_bytes(),
+            },
+        )
+        .map_err(|e| OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
+
+    let (ct, tag) = ciphertext.split_at(ciphertext.len() - 16);
+    let ct_b64 = URL_SAFE_NO_PAD.encode(ct);
+    let tag_b64 = URL_SAFE_NO_PAD.encode(tag);
+
+    Ok(format!(
+        "{header_b64}.{enc_key_b64}.{iv_b64}.{ct_b64}.{tag_b64}"
+    ))
+}
+
+/// Decrypt a compact JWE produced by [`encrypt_jwe_ml_kem_768`].
+///
+/// The private key must be an ML-KEM-768 PKCS#8 PEM.
+pub fn decrypt_jwe_ml_kem_768(
+    jwe: &str,
+    ml_kem_private_key_pem: &str,
+) -> Result<String, OidcError> {
+    use ml_kem::{Ciphertext, Decapsulate, DecapsulationKey, MlKem768};
+    use pkcs8::DecodePrivateKey;
+
+    let parts: Vec<&str> = jwe.split('.').collect();
+    if parts.len() != 5 {
+        return Err(OidcError::InvalidInput(
+            "JWE compact serialization must have 5 parts".into(),
+        ));
+    }
+
+    let header_bytes = URL_SAFE_NO_PAD
+        .decode(parts[0])
+        .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE header base64: {e}")))?;
+    let header: serde_json::Value = serde_json::from_slice(&header_bytes)
+        .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE header JSON: {e}")))?;
+
+    if header["alg"] != "ML-KEM-768" {
+        return Err(OidcError::InvalidInput(format!(
+            "JWE alg mismatch: expected 'ML-KEM-768', got '{}'",
+            header["alg"]
+        )));
+    }
+    if header["enc"] != "A256GCM" {
+        return Err(OidcError::InvalidInput(format!(
+            "JWE enc mismatch: expected 'A256GCM', got '{}'",
+            header["enc"]
+        )));
+    }
+
+    let kem_ct_bytes = URL_SAFE_NO_PAD
+        .decode(parts[1])
+        .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE encrypted key base64: {e}")))?;
+    let kem_ct: Ciphertext<MlKem768> = kem_ct_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| OidcError::InvalidInput("Invalid ML-KEM-768 ciphertext length".into()))?;
+
+    let dk = DecapsulationKey::<MlKem768>::from_pkcs8_pem(ml_kem_private_key_pem)
+        .map_err(|e| OidcError::InvalidInput(format!("Invalid ML-KEM-768 private key PEM: {e}")))?;
+    let shared_secret = dk.decapsulate(&kem_ct);
+    let cek = crate::utils::hkdf_sha256_32(
+        b"oidc-hub:jwe:ML-KEM-768:A256GCM",
+        shared_secret.as_slice(),
+        parts[0].as_bytes(),
+    );
+
+    let iv_bytes = URL_SAFE_NO_PAD
+        .decode(parts[2])
+        .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE IV base64: {e}")))?;
+    let iv_array: [u8; 12] = iv_bytes.as_slice().try_into().map_err(|_| {
+        OidcError::InvalidInput(format!("JWE IV must be 12 bytes, got {}", iv_bytes.len()))
+    })?;
+
+    let ct_bytes = URL_SAFE_NO_PAD
+        .decode(parts[3])
+        .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE ciphertext base64: {e}")))?;
+    let tag_bytes = URL_SAFE_NO_PAD
+        .decode(parts[4])
+        .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE auth tag base64: {e}")))?;
+    if tag_bytes.len() != 16 {
+        return Err(OidcError::InvalidInput(format!(
+            "JWE auth tag must be 16 bytes, got {}",
+            tag_bytes.len()
+        )));
+    }
+
+    let mut ciphertext_with_tag = Vec::with_capacity(ct_bytes.len() + tag_bytes.len());
+    ciphertext_with_tag.extend_from_slice(&ct_bytes);
+    ciphertext_with_tag.extend_from_slice(&tag_bytes);
+
+    let cipher = Aes256Gcm::new_from_slice(&cek)
+        .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
+    let nonce = Nonce::from(iv_array);
+    let plaintext = cipher
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: ciphertext_with_tag.as_ref(),
+                aad: parts[0].as_bytes(),
+            },
+        )
+        .map_err(|e| OidcError::Internal(format!("AES-GCM decrypt error: {e}")))?;
+
+    String::from_utf8(plaintext)
+        .map_err(|e| OidcError::Internal(format!("Decrypted payload is not valid UTF-8: {e}")))
+}
+
 /// Decrypt a JWE compact serialization by inspecting the header and dispatching
 /// to the appropriate decryption function.
 ///
@@ -315,6 +494,14 @@ pub fn decrypt_jwe(
             })?;
             decrypt_jwe_dir(jwe, key)
         }
+        "ML-KEM-768" => {
+            let pem = rsa_private_key_pem.ok_or_else(|| {
+                OidcError::InvalidInput(
+                    "JWE ML-KEM-768 algorithm requires an ML-KEM-768 private key PEM".into(),
+                )
+            })?;
+            decrypt_jwe_ml_kem_768(jwe, pem)
+        }
         "RSA-OAEP-256" => {
             let pem = rsa_private_key_pem.ok_or_else(|| {
                 OidcError::InvalidInput(
@@ -324,7 +511,7 @@ pub fn decrypt_jwe(
             decrypt_jwe_rsa_oaep_256(jwe, pem)
         }
         _ => Err(OidcError::InvalidInput(format!(
-            "Unsupported JWE alg: {alg}. Supported: dir, RSA-OAEP-256"
+            "Unsupported JWE alg: {alg}. Supported: dir, ML-KEM-768, RSA-OAEP-256"
         ))),
     }
 }
@@ -362,6 +549,14 @@ pub fn encrypt_id_token_if_configured(
             })?;
             Ok(Some(encrypt_jwe_dir(signed_id_token, key)?))
         }
+        "ML-KEM-768" => {
+            let pem = enc_key_pem.ok_or_else(|| {
+                OidcError::InvalidInput(
+                    "JWE ML-KEM-768 requires an ML-KEM-768 public key PEM".into(),
+                )
+            })?;
+            Ok(Some(encrypt_jwe_ml_kem_768(signed_id_token, pem)?))
+        }
         "RSA-OAEP-256" => {
             let pem = enc_key_pem.ok_or_else(|| {
                 OidcError::InvalidInput("JWE RSA-OAEP-256 requires an RSA public key PEM".into())
@@ -369,7 +564,7 @@ pub fn encrypt_id_token_if_configured(
             Ok(Some(encrypt_jwe_rsa_oaep_256(signed_id_token, pem)?))
         }
         _ => Err(OidcError::InvalidInput(format!(
-            "Unsupported JWE alg: {alg}. Supported: dir, RSA-OAEP-256"
+            "Unsupported JWE alg: {alg}. Supported: dir, ML-KEM-768, RSA-OAEP-256"
         ))),
     }
 }
@@ -696,5 +891,46 @@ mod tests {
     fn test_decrypt_jwe_malformed() {
         let result = decrypt_jwe("not.enough.parts", None, None);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_jwe_ml_kem_768_roundtrip_and_tamper_resistance() {
+        let (priv_pem, pub_pem) = generate_ml_kem_768_keypair_pem().unwrap();
+        let (other_priv_pem, _) = generate_ml_kem_768_keypair_pem().unwrap();
+        let payload = "eyJhbGciOiJNTC1EU0EtNjUifQ.eyJzdWIiOiJ1c2VyLTEifQ.sig";
+
+        let jwe = encrypt_jwe_ml_kem_768(payload, &pub_pem).unwrap();
+        let parts: Vec<&str> = jwe.split('.').collect();
+        assert_eq!(parts.len(), 5);
+
+        let decrypted = decrypt_jwe_ml_kem_768(&jwe, &priv_pem).unwrap();
+        assert_eq!(decrypted, payload);
+
+        // Unified dispatch works too
+        let via_dispatch = encrypt_id_token_if_configured(
+            payload,
+            Some("ML-KEM-768"),
+            Some("A256GCM"),
+            None,
+            Some(&pub_pem),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            decrypt_jwe(&via_dispatch, None, Some(&priv_pem)).unwrap(),
+            payload
+        );
+
+        // Wrong ML-KEM private key must fail AEAD authentication (implicit rejection -> wrong shared secret)
+        assert!(decrypt_jwe_ml_kem_768(&jwe, &other_priv_pem).is_err());
+
+        // Tampered header must fail AAD check
+        let tampered_header =
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"ML-KEM-768","enc":"A256GCM","typ":"OTHER"}"#);
+        let tampered = format!(
+            "{tampered_header}.{}.{}.{}.{}",
+            parts[1], parts[2], parts[3], parts[4]
+        );
+        assert!(decrypt_jwe_ml_kem_768(&tampered, &priv_pem).is_err());
     }
 }

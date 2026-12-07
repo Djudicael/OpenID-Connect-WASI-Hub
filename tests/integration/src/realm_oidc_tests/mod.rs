@@ -658,3 +658,70 @@ async fn test_realm_certs_unknown_realm() {
 
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn test_custom_realm_certs_includes_mldsa65_akp_key() {
+    let app = TestApp::new().await;
+
+    let admin_login = app
+        .client()
+        .post(format!("{}/oidc/login", app.url()))
+        .json(&json!({
+            "email": fixtures::TEST_USER_EMAIL,
+            "password": fixtures::TEST_USER_PASSWORD,
+        }))
+        .send()
+        .await
+        .expect("admin login failed");
+    assert_eq!(admin_login.status(), StatusCode::OK);
+    let admin_body: Value = admin_login.json().await.expect("json");
+    let admin_token = admin_body["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+
+    let create_resp = app
+        .client()
+        .post(format!("{}/api/realms", app.url()))
+        .header("authorization", format!("Bearer {admin_token}"))
+        .json(&json!({
+            "name": "pqc-certs-realm",
+            "display_name": "PQC Certs Realm",
+            "enabled": true,
+        }))
+        .send()
+        .await
+        .expect("create realm failed");
+    assert_eq!(create_resp.status(), StatusCode::OK);
+
+    let certs_resp = app
+        .client()
+        .get(format!(
+            "{}/realms/pqc-certs-realm/protocol/openid-connect/certs",
+            app.url()
+        ))
+        .send()
+        .await
+        .expect("custom realm certs request failed");
+    assert_eq!(certs_resp.status(), StatusCode::OK);
+    let body: Value = certs_resp.json().await.expect("certs should be JSON");
+    let keys = body["keys"].as_array().expect("JWKS must have keys array");
+    assert_eq!(
+        keys.len(),
+        3,
+        "newly created realm JWKS should contain 3 keys (RSA + EdDSA + ML-DSA-65 AKP)"
+    );
+    assert!(
+        keys.iter()
+            .any(|k| k["kty"] == "RSA" && k["alg"] == "RS256")
+    );
+    assert!(
+        keys.iter()
+            .any(|k| k["kty"] == "OKP" && k["alg"] == "EdDSA")
+    );
+    assert!(keys.iter().any(|k| {
+        k["kty"] == "AKP"
+            && k["alg"] == "ML-DSA-65"
+            && k["pub"].as_str().is_some_and(|s| !s.is_empty())
+    }));
+}

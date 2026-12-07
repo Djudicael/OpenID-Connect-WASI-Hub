@@ -59,7 +59,7 @@ pub async fn userinfo_handler(
         };
 
         let userinfo_endpoint = state.userinfo_endpoint_uri();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
 
         let proof =
             match verify_dpop_proof(dpop_value, "GET", &userinfo_endpoint, Some(&token), now) {
@@ -89,7 +89,7 @@ pub async fn userinfo_handler(
         Err(_) => return internal_error_response(),
     };
 
-    if session.revoked || session.family_revoked || session.expires_at <= chrono::Utc::now() {
+    if session.revoked || session.family_revoked || session.expires_at <= jiff::Timestamp::now() {
         return unauthorized_response(None);
     }
     match oidc_repository::repositories::realm_repo::RealmRepo
@@ -176,7 +176,7 @@ pub async fn userinfo_handler(
             obj.insert("zoneinfo".to_string(), json!(v));
         }
         obj.insert("locale".to_string(), json!(user.locale));
-        obj.insert("updated_at".to_string(), json!(user.updated_at.timestamp()));
+        obj.insert("updated_at".to_string(), json!(user.updated_at.as_second()));
     }
 
     if scopes.contains("address")

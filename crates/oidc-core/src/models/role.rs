@@ -14,8 +14,8 @@ mod tests {
             name: "admin".into(),
             description: Some("Administrator role".into()),
             permissions: vec!["users:read".into(), "users:write".into()],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
+            updated_at: jiff::Timestamp::now(),
             client_id: None,
         }
     }
@@ -115,9 +115,9 @@ pub struct Role {
     /// Permissions granted by this role (e.g., ["users:read", "users:write"]).
     pub permissions: Vec<String>,
     /// When the role was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
     /// When the role was last updated.
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: jiff::Timestamp,
     /// Owning client for a client-scoped role. `None` identifies a realm role.
     #[serde(default)]
     pub client_id: Option<Uuid>,

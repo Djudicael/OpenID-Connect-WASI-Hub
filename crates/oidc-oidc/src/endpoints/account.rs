@@ -445,7 +445,7 @@ async fn audit(
         details,
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     if let Err(error) = AuditEventRepo.create(conn, &event).await {
         tracing::warn!("failed to record account event: {error}");

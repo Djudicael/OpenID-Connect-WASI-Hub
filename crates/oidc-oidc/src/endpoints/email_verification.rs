@@ -86,7 +86,7 @@ pub async fn email_verification_request_handler(
     // Generate verification token
     let verification_token = generate_opaque_token()?;
     let token_hash = sha2_256_hex(&verification_token);
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
 
     let email_token = EmailVerificationToken {
         id: generate_uuid_v7(),
@@ -95,7 +95,7 @@ pub async fn email_verification_request_handler(
         email: user.email.clone(),
         token_hash,
         used: false,
-        expires_at: now + chrono::Duration::hours(24),
+        expires_at: now + jiff::SignedDuration::from_hours(24),
         created_at: now,
     };
 

@@ -27,8 +27,11 @@ pub struct OidcState {
     pub email_sender: Arc<dyn EmailSender>,
     /// Database configuration for per-request connections.
     pub db_config: wasi_pg_client::Config,
-    /// Encryption key for session cookie HMAC (hex-encoded 32 bytes).
+    /// Primary encryption key (hex-encoded 32 bytes).
     pub encryption_key: String,
+    /// Optional previous encryption keys (hex-encoded 32 bytes each) retained for
+    /// zero-downtime decryption during key rotation.
+    pub previous_encryption_keys: Vec<String>,
     /// Per-realm token services loaded on demand and keyed by `(realm_id, issuer)`.
     pub realm_token_services:
         Arc<std::sync::Mutex<HashMap<(uuid::Uuid, String), Arc<JwtTokenService>>>>,
@@ -103,20 +106,15 @@ impl OidcState {
         self.protocol_endpoint("/oidc/logout", "/protocol/openid-connect/logout")
     }
 
-    /// Decode the hex-encoded encryption key into raw bytes.
+    /// Decode the primary hex-encoded encryption key into raw bytes.
     /// Returns an error if the key is not valid hex or is not 32 bytes.
     pub fn decode_encryption_key(&self) -> Result<[u8; 32], oidc_core::OidcError> {
-        let bytes = hex::decode(&self.encryption_key).map_err(|e| {
-            oidc_core::OidcError::Internal(format!("Invalid encryption key hex: {e}"))
-        })?;
-        if bytes.len() != 32 {
-            return Err(oidc_core::OidcError::Internal(
-                "Encryption key must be 32 bytes (64 hex chars)".to_string(),
-            ));
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&bytes);
-        Ok(key)
+        oidc_core::utils::parse_encryption_key_hex(&self.encryption_key)
+    }
+
+    /// Decode the primary key followed by any configured previous rotation keys.
+    pub fn decode_encryption_key_ring(&self) -> Result<Vec<[u8; 32]>, oidc_core::OidcError> {
+        oidc_core::utils::decode_key_ring(&self.encryption_key, &self.previous_encryption_keys)
     }
 
     /// Get the token service for a specific realm using the current request issuer.
@@ -155,12 +153,19 @@ impl OidcState {
                 let rsa_private_pem = self.decrypt_sensitive_string(&keys.rsa_private_pem)?;
                 let ed25519_private_pem =
                     self.decrypt_sensitive_string(&keys.ed25519_private_pem)?;
-                let svc = Arc::new(JwtTokenService::from_pems(
+                let mldsa65_private_pem = keys
+                    .ml_dsa_65_private_pem
+                    .as_deref()
+                    .map(|enc| self.decrypt_sensitive_string(enc))
+                    .transpose()?;
+                let svc = Arc::new(JwtTokenService::from_pems_with_mldsa65(
                     issuer,
                     &rsa_private_pem,
                     &keys.rsa_kid,
                     &ed25519_private_pem,
                     &keys.ed25519_kid,
+                    mldsa65_private_pem.as_deref(),
+                    keys.ml_dsa_65_kid.as_deref(),
                 )?);
                 {
                     let mut cache = self
@@ -295,78 +300,39 @@ impl OidcState {
             .map_err(|_| oidc_core::OidcError::InvalidTokenSignature)
     }
 
-    /// Decrypt an arbitrary sensitive value using the server's encryption key.
-    ///
-    /// The encrypted value is base64-encoded and contains: nonce (12 bytes) + ciphertext + tag.
+    /// Decrypt an arbitrary sensitive value using the server's encryption key ring
+    /// (supports both versioned HKDF-derived `v1:` envelopes and legacy ciphertexts).
     pub fn decrypt_sensitive_value(
         &self,
         encrypted: &str,
     ) -> Result<Vec<u8>, oidc_core::OidcError> {
-        use aes_gcm::aead::Aead;
-        use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encrypted)
-            .map_err(|e| {
-                oidc_core::OidcError::Internal(format!("Invalid base64 in encryption key: {e}"))
-            })?;
-
-        if bytes.len() < 29 {
-            // 12 (nonce) + 16 (tag) + 1 (minimum ciphertext)
-            return Err(oidc_core::OidcError::Internal(
-                "Encrypted key too short".into(),
-            ));
-        }
-
-        let (nonce_bytes, ct_and_tag) = bytes.split_at(12);
-        let (ct, tag) = ct_and_tag.split_at(ct_and_tag.len() - 16);
-
-        let key_bytes = self.decode_encryption_key()?;
-        let cipher = Aes256Gcm::new_from_slice(&key_bytes)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("AES key error: {e}")))?;
-        let nonce_arr: [u8; 12] = nonce_bytes
-            .try_into()
-            .map_err(|_| oidc_core::OidcError::Internal("Invalid nonce length".into()))?;
-        let nonce = Nonce::from(nonce_arr);
-
-        let mut combined = Vec::with_capacity(ct.len() + tag.len());
-        combined.extend_from_slice(ct);
-        combined.extend_from_slice(tag);
-
-        let decrypted = cipher
-            .decrypt(&nonce, combined.as_ref())
-            .map_err(|e| oidc_core::OidcError::Internal(format!("Decryption error: {e}")))?;
-
-        Ok(decrypted)
+        self.decrypt_sensitive_value_for(oidc_core::utils::PURPOSE_SENSITIVE_VALUE, encrypted)
     }
 
-    /// Encrypt an arbitrary sensitive value using the server's encryption key.
-    ///
-    /// Returns a base64-encoded string containing: nonce (12 bytes) + ciphertext + tag.
+    /// Decrypt a value bound to a specific HKDF purpose across the key ring.
+    pub fn decrypt_sensitive_value_for(
+        &self,
+        purpose: &str,
+        encrypted: &str,
+    ) -> Result<Vec<u8>, oidc_core::OidcError> {
+        let keys = self.decode_encryption_key_ring()?;
+        oidc_core::utils::decrypt_with_purpose(&keys, purpose, encrypted)
+    }
+
+    /// Encrypt an arbitrary sensitive value using a domain-separated HKDF-SHA256
+    /// subkey and versioned `v1:<key_id>:<b64>` envelope.
     pub fn encrypt_sensitive_value(&self, raw_key: &[u8]) -> Result<String, oidc_core::OidcError> {
-        use aes_gcm::aead::Aead;
-        use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+        self.encrypt_sensitive_value_for(oidc_core::utils::PURPOSE_SENSITIVE_VALUE, raw_key)
+    }
 
-        let key_bytes = self.decode_encryption_key()?;
-        let cipher = Aes256Gcm::new_from_slice(&key_bytes)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("AES key error: {e}")))?;
-
-        // Generate random nonce
-        let mut nonce_bytes = [0u8; 12];
-        getrandom::fill(&mut nonce_bytes)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("getrandom failed: {e}")))?;
-        let nonce = Nonce::from(nonce_bytes);
-
-        let ciphertext = cipher
-            .encrypt(&nonce, raw_key)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
-
-        // ciphertext includes tag appended (last 16 bytes)
-        let mut result = Vec::with_capacity(12 + ciphertext.len());
-        result.extend_from_slice(&nonce_bytes);
-        result.extend_from_slice(&ciphertext);
-
-        Ok(base64::engine::general_purpose::STANDARD.encode(&result))
+    /// Encrypt a value bound to a specific HKDF purpose using the primary key.
+    pub fn encrypt_sensitive_value_for(
+        &self,
+        purpose: &str,
+        raw_key: &[u8],
+    ) -> Result<String, oidc_core::OidcError> {
+        let master = self.decode_encryption_key()?;
+        oidc_core::utils::encrypt_with_purpose(&master, purpose, raw_key)
     }
 
     /// Decrypt a client's JWE symmetric key using the server's encryption key.
@@ -423,6 +389,7 @@ mod tests {
             .expect("test database URL should parse"),
             encryption_key: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
                 .to_string(),
+            previous_encryption_keys: Vec::new(),
             realm_token_services: Arc::new(Mutex::new(HashMap::new())),
             pairwise_salt: "test-pairwise-salt".to_string(),
         }

@@ -108,7 +108,7 @@ impl CibaRepo {
         id: Uuid,
         user_id: Uuid,
         status: &str,
-        auth_time: chrono::DateTime<chrono::Utc>,
+        auth_time: jiff::Timestamp,
         acr: &str,
         amr: &[String],
     ) -> Result<u64, OidcError> {

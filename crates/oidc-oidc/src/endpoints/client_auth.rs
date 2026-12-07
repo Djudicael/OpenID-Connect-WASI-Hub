@@ -116,7 +116,7 @@ pub async fn authenticate_client_for_endpoint(
                     OidcErrorResponse::invalid_client("Client has no JWKS for private_key_jwt")
                 })?;
 
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 JwtTokenService::verify_client_assertion(
                     assertion,
                     jwks,
@@ -143,7 +143,7 @@ pub async fn authenticate_client_for_endpoint(
                             OidcErrorResponse::invalid_client("Failed to decrypt client secret")
                         })?;
 
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 crate::tokens::jwt_service::verify_client_secret_jwt(
                     assertion,
                     &client_secret,

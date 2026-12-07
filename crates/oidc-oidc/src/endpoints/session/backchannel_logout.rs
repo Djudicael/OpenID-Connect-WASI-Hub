@@ -73,7 +73,7 @@ pub fn issue_logout_token(
     sid: &str,
     include_sid: bool,
 ) -> Result<String, OidcError> {
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let claims = LogoutTokenClaims {
         iss: issuer.to_string(),
         sub: Some(subject.to_string()),

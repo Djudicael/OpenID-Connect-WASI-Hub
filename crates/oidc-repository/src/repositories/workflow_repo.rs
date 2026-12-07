@@ -1,4 +1,4 @@
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use oidc_core::{
     OidcError,
     models::{
@@ -159,9 +159,9 @@ impl WorkflowRepo {
             return Ok(None);
         }
         let id = generate_uuid_v7();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let delay = workflow.steps.first().map(|s| s.after_seconds).unwrap_or(0);
-        let next = now + Duration::seconds(delay);
+        let next = now + SignedDuration::from_secs(delay);
         let status = if delay > 0 { "waiting" } else { "queued" };
         let inserted=conn.execute_params("INSERT INTO workflow_executions(id,workflow_id,realm_id,user_id,trigger_event,status,current_step,attempts,next_run_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,0,0,$7,$8,$8) ON CONFLICT DO NOTHING",&[&id,&workflow.id,&workflow.realm_id,&user_id,&trigger_event,&status,&mapper::ts(next),&mapper::ts(now)]).await.map_err(mapper::pg_err)?;
         if inserted == 0 {
@@ -259,12 +259,12 @@ impl WorkflowRepo {
                 .map(Self::map_workflow)
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let now = Utc::now();
+        let now = Timestamp::now();
         for workflow in workflows.into_iter().filter(|w| {
             w.enabled
                 && w.schedule.as_ref().is_some_and(|s| {
                     w.last_scheduled_at
-                        .is_none_or(|last| last + Duration::seconds(s.every_seconds) <= now)
+                        .is_none_or(|last| last + SignedDuration::from_secs(s.every_seconds) <= now)
                 })
         }) {
             let schedule = workflow.schedule.as_ref().unwrap();
@@ -363,7 +363,7 @@ impl WorkflowRepo {
             }
             let delay = workflow.steps[execution.current_step as usize].after_seconds;
             if delay > 0 {
-                let next = Utc::now() + Duration::seconds(delay);
+                let next = Timestamp::now() + SignedDuration::from_secs(delay);
                 conn.execute_params("UPDATE workflow_executions SET status='waiting',current_step=$2,next_run_at=$3,updated_at=NOW() WHERE id=$1",&[&id,&execution.current_step,&mapper::ts(next)]).await.map_err(mapper::pg_err)?;
                 return Ok(WorkflowExecutionStatus::Waiting);
             }

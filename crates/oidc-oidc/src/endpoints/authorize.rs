@@ -157,7 +157,7 @@ fn create_consent_token(
         user_id,
         client_id,
         scopes: scopes.to_vec(),
-        expires_at: chrono::Utc::now().timestamp() + 300,
+        expires_at: jiff::Timestamp::now().as_second() + 300,
     };
     let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&payload).map_err(|error| OidcError::Internal(error.to_string()))?,
@@ -204,7 +204,7 @@ fn verify_consent_token(
     payload.user_id == user_id
         && payload.client_id == client_id
         && payload.scopes == scopes
-        && payload.expires_at >= chrono::Utc::now().timestamp()
+        && payload.expires_at >= jiff::Timestamp::now().as_second()
 }
 
 fn render_consent_html(
@@ -385,7 +385,7 @@ async fn authorize_inner(
                 .find_by_request_uri_token(&mut conn, token)
                 .await
             {
-                Ok(Some(par)) if !par.used && par.expires_at > chrono::Utc::now() => {
+                Ok(Some(par)) if !par.used && par.expires_at > jiff::Timestamp::now() => {
                     if let Some(stored) = par.request_params.as_object() {
                         let protected_params = stored
                             .iter()
@@ -641,7 +641,7 @@ async fn authorize_inner(
             client_jwks,
             &state.issuer,
             effective_client_id,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
         )
         .map_err(|e| {
             (
@@ -1019,7 +1019,7 @@ async fn authorize_inner(
         if let Ok(sid) = uuid::Uuid::parse_str(session_id_str) {
             match SessionRepo.find_by_id(&mut conn, sid).await {
                 Ok(Some(session))
-                    if !session.revoked && session.expires_at > chrono::Utc::now() =>
+                    if !session.revoked && session.expires_at > jiff::Timestamp::now() =>
                 {
                     // Session is valid — look up the user if one is attached.
                     if let Some(user_id) = session.user_id {
@@ -1098,7 +1098,7 @@ async fn authorize_inner(
                 && let Ok(sid) = uuid::Uuid::parse_str(session_id_str)
                 && let Ok(Some(session)) = SessionRepo.find_by_id(&mut conn, sid).await
             {
-                let auth_age = (chrono::Utc::now() - session.created_at).num_seconds();
+                let auth_age = (jiff::Timestamp::now() - session.created_at).as_secs();
                 if auth_age > max_age {
                     // Session is too old — require re-authentication.
                     let login_url = build_login_url(
@@ -1392,7 +1392,7 @@ async fn authorize_inner(
             && auth_flow
                 .step_up
                 .max_auth_age_seconds
-                .is_none_or(|max| (chrono::Utc::now() - session.created_at).num_seconds() <= max)
+                .is_none_or(|max| (jiff::Timestamp::now() - session.created_at).as_secs() <= max)
     });
     if step_up && !step_up_satisfied {
         if prompt_values.contains(&"none") {
@@ -1450,7 +1450,7 @@ async fn authorize_inner(
             "An internal error occurred".to_string(),
         )
     })?;
-    let expires_at = chrono::Utc::now() + chrono::Duration::seconds(60); // 60 seconds per plan
+    let expires_at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60); // 60 seconds per plan
 
     // --- For implicit/hybrid flows, issue tokens directly ---
     // For pure authorization code flow, persist a code.
@@ -1634,11 +1634,11 @@ async fn authorize_inner(
                 id_token_jti: None,
                 scope: requested_scopes.clone(),
                 revoked: false,
-                expires_at: chrono::Utc::now() + chrono::Duration::minutes(15),
+                expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(15),
                 refresh_expires_at: None,
                 offline_session: false,
                 offline_max_expires_at: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
                 last_used_at: None,
                 token_family_id: None,
                 previous_session_id: None,
@@ -1688,7 +1688,7 @@ async fn authorize_inner(
                 nonce: nonce.clone(),
                 at_hash,
                 c_hash: None,
-                auth_time: Some(chrono::Utc::now().timestamp()),
+                auth_time: Some(jiff::Timestamp::now().as_second()),
                 sid: Some(implicit_sid.clone()),
                 email: Some(user.email.clone()),
                 email_verified: Some(user.email_verified),
@@ -1707,7 +1707,7 @@ async fn authorize_inner(
                 locale: Some(resolved_locale.clone()),
                 phone_number: user.phone_number.clone(),
                 phone_number_verified: user.phone_number_verified,
-                updated_at: Some(user.updated_at.timestamp()),
+                updated_at: Some(user.updated_at.as_second()),
                 acr: Some(resolved_acr_amr.acr.clone()),
                 amr: Some(resolved_acr_amr.amr.clone()),
                 // Set azp when resource indicators are present (OIDC Core §2, RFC 8707)
@@ -1939,7 +1939,7 @@ async fn issue_jarm_jwt(
     response_params: &[String],
 ) -> Result<String, oidc_core::OidcError> {
     let token_svc = state.token_service_for_realm(realm_id).await?;
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
 
     // Build claims from response parameters
     let mut claims = serde_json::Map::new();

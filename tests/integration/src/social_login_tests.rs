@@ -32,6 +32,7 @@ fn encrypt_test_secret(plaintext: &str) -> String {
             port: 8080,
             issuer: "http://localhost:8080".to_string(),
             encryption_key: crate::helpers::fixtures::TEST_ENCRYPTION_KEY.to_string(),
+            previous_encryption_keys: Vec::new(),
             pairwise_salt: "test-pairwise-salt".to_string(),
             signing_key: Some(rsa_pem),
             ed25519_key: Some(ed_pem),

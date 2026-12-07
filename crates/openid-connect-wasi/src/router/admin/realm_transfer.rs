@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::models::audit_event::{ActorType, AuditEvent};
 use oidc_core::utils::generate_uuid_v7;
 use oidc_repository::repositories::audit_event_repo::AuditEventRepo;
@@ -91,7 +91,7 @@ fn seal(snapshot: &Snapshot, password: &str, realm_name: &str) -> Result<RealmAr
         format: ARCHIVE_FORMAT.into(),
         version: ARCHIVE_VERSION,
         realm_name: realm_name.into(),
-        exported_at: Utc::now().to_rfc3339(),
+        exported_at: Timestamp::now().to_string(),
         encryption: "argon2id-aes-256-gcm".into(),
         salt: STANDARD.encode(salt),
         nonce: STANDARD.encode(nonce),
@@ -188,7 +188,11 @@ fn transform_secrets(
         ("signing_keys", &["private_key_pem_encrypted"]),
         (
             "realm_signing_keys",
-            &["rsa_private_pem", "ed25519_private_pem"],
+            &[
+                "rsa_private_pem",
+                "ed25519_private_pem",
+                "ml_dsa_65_private_pem",
+            ],
         ),
         ("identity_providers", &["client_secret"]),
         ("user_totp_credentials", &["secret_encrypted"]),
@@ -441,7 +445,7 @@ async fn write_audit(
         details: json!({}),
         ip_address: None,
         user_agent: None,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     if let Err(error) = AuditEventRepo.create(conn, &event).await {
         tracing::warn!("realm transfer audit event failed: {error}");
@@ -493,7 +497,7 @@ pub async fn export(
     let snapshot = Snapshot {
         format: ARCHIVE_FORMAT.into(),
         version: ARCHIVE_VERSION,
-        exported_at: Utc::now().to_rfc3339(),
+        exported_at: Timestamp::now().to_string(),
         realm,
         tables,
     };
@@ -627,7 +631,7 @@ mod tests {
         let snapshot = Snapshot {
             format: ARCHIVE_FORMAT.into(),
             version: ARCHIVE_VERSION,
-            exported_at: Utc::now().to_rfc3339(),
+            exported_at: Timestamp::now().to_string(),
             realm: json!({"id":Uuid::nil(),"name":"test"}),
             tables: Map::new(),
         };

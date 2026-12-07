@@ -14,7 +14,7 @@ Each crate's job, what it may depend on, and where code goes.
   status in `oidc-oidc::errors`).
 - `utils/`: pure helpers (IDs, validation, encoding).
 
-Allowed dependencies: `serde`, `serde_json`, `thiserror`, `uuid`, `chrono`,
+Allowed dependencies: `serde`, `serde_json`, `thiserror`, `uuid`, `jiff`,
 `async-trait`, pure crypto. **No** `axum`, `wasi-pg-client`, `wasip3`, `tokio`.
 
 ## `oidc-repository` — PostgreSQL

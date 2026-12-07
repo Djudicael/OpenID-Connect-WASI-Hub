@@ -53,12 +53,12 @@ http-body-util = "0.1"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1" }
 serde_urlencoded = "0.7"
 
 # Database (pg_client)
 wasi-pg-client = "0.3.0"
-jiff = "1"
+jiff = { version = "1", features = ["serde"] }
 
 # Crypto
 getrandom = "0.4"
@@ -79,6 +79,8 @@ rsa = { version = "0.10", features = [
     "getrandom",
 ] }
 ed25519-dalek = { version = "3", features = ["pem", "pkcs8"] }
+ml-dsa = { version = "0.1.2", features = ["pkcs8"] }
+ml-kem = { version = "0.3.4", features = ["getrandom", "pkcs8", "pem"] }
 aes-gcm = "0.11"
 saml = { version = "0.1.0-alpha.5", default-features = false, features = [
     "rsa-sha",
@@ -124,5 +126,4 @@ portpicker = "0.1"
 rustainers = "0.15"
 
 # Time / Random / Encoding
-chrono = { version = "0.4", features = ["serde"] }
 rand = "0.10"

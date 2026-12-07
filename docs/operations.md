@@ -58,10 +58,20 @@ Use [password-protected realm export](realm-import-export.md) before significant
 
 Realm export is a portable identity configuration and data archive. Continue to back up PostgreSQL with database-native tooling for full operational recovery, including runtime history and data intentionally excluded from realm transfer.
 
+## Enforce transport TLS on PostgreSQL and direct LDAP
+
+- Set `sslmode=verify-full` (or at minimum `verify-ca` / `require` with a trusted CA) in `OIDC_DATABASE_URL` for every production deployment. Leaving `sslmode` unset or set to `prefer` / `allow` / `disable` allows a silent downgrade to cleartext; when `OIDC_ISSUER` starts with `https://`, the Hub logs a startup warning if `OIDC_DATABASE_URL` does not enforce TLS.
+- For direct LDAPS or StartTLS user federation against TLS 1.3-capable directories, set `"tls_1_3_only": true` in the provider configuration to prevent silent TLS 1.2 downgrade and guarantee `X25519MLKEM768` eligibility.
+- Terminate inbound HTTPS with `X25519MLKEM768` TLS 1.3 at the reverse proxy; see [Deployment proxy](../deploy/proxy-cookbook.md#post-quantum-tls-13-x25519mlkem768-termination).
+
 ## Rotate secrets and keys
 
 - Rotate administration API keys from **API Keys** and update each workload secret.
 - Replace confidential-client credentials according to application policy. The console cannot recover or reset an existing generated secret, so create a replacement client, switch the application, verify it, and then disable the old client.
+- Rotate `OIDC_ENCRYPTION_KEY` without downtime:
+  1. Generate a new 32-byte (64-hex) key and set it as `OIDC_ENCRYPTION_KEY`.
+  2. Move the previous 64-hex key(s) into `OIDC_ENCRYPTION_KEY_PREVIOUS` (comma-separated) across all replicas. Newly encrypted secrets are written in versioned HKDF-SHA256 `v1:<kid>:<b64>` format with the new primary key, while existing versioned and legacy unprefixed ciphertexts continue to decrypt cleanly using the previous key ring.
+  3. Re-encrypt stored secrets (for example via **Maintenance** or a realm export/import cycle), verify sign-in and secret reads, then remove the retired key from `OIDC_ENCRYPTION_KEY_PREVIOUS`.
 - Keep deterministic runtime encryption and signing material in the deployment secret manager and consistent across replicas.
 - Test token validation and sign-in after any signing-key or public issuer change.
 

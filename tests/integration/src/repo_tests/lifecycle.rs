@@ -4,7 +4,7 @@
 //! plus edge cases like empty results, null optional fields, and
 //! multi-step operations on a single connection.
 
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::models::audit_event::{ActorType, AuditEvent};
 use oidc_core::models::auth_code::CodeChallengeMethod;
 use oidc_core::models::signing_key::{Algorithm, SigningKey};
@@ -65,7 +65,7 @@ fn make_user(realm_id: Uuid, email: &str) -> User {
         attributes: serde_json::Value::Object(serde_json::Map::new()),
         enabled: true,
         deleted_at: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     }
 }
 
@@ -108,7 +108,7 @@ fn make_client(realm_id: Uuid, client_id: &str) -> Client {
 }
 
 fn make_session(user_id: Uuid, realm_id: Uuid, client_id: Uuid, hash: &str) -> Session {
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     Session {
         id: Uuid::new_v4(),
         sid: format!("sid_lifecycle_{}", hash),
@@ -123,8 +123,8 @@ fn make_session(user_id: Uuid, realm_id: Uuid, client_id: Uuid, hash: &str) -> S
         id_token_jti: None,
         scope: vec!["openid".to_string()],
         revoked: false,
-        expires_at: now + chrono::Duration::minutes(15),
-        refresh_expires_at: Some(now + chrono::Duration::days(7)),
+        expires_at: now + jiff::SignedDuration::from_mins(15),
+        refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((7) * 24)),
         offline_session: false,
         offline_max_expires_at: None,
         created_at: now,
@@ -160,7 +160,7 @@ fn make_api_key(realm_id: Uuid, name: &str) -> ApiKey {
         request_count: 0,
         expires_at: None,
         last_used_at: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
         created_by: None,
         rotated_at: None,
     }
@@ -175,7 +175,7 @@ fn make_signing_key(realm_id: Uuid, kid: &str) -> SigningKey {
         public_key_pem: "-----BEGIN PUBLIC KEY-----\ntest\n-----END PUBLIC KEY-----".to_string(),
         private_key_pem_encrypted: Some("encrypted_pem".to_string()),
         active: true,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
         expires_at: None,
         retired_at: None,
     }
@@ -201,7 +201,7 @@ fn make_auth_code(client_id: Uuid, user_id: Uuid, realm_id: Uuid, code: &str) ->
         auth_acr: Some("urn:oidc-hub:acr:bronze".to_string()),
         auth_amr: vec!["pwd".to_string()],
         claims_locales: vec![],
-        expires_at: Utc::now() + chrono::Duration::minutes(10),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_mins(10),
         response_mode: None,
         authorization_details: None,
         resource: vec![],
@@ -220,7 +220,7 @@ fn make_audit_event(realm_id: Uuid, event_type: &str, actor_id: Option<Uuid>) ->
         details: serde_json::json!({"test": true}),
         ip_address: Some(IpAddr::from_str("127.0.0.1").unwrap()),
         user_agent: Some("test-agent".to_string()),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     }
 }
 
@@ -379,7 +379,7 @@ async fn test_user_optional_fields() {
         attributes: serde_json::json!({"key": "value"}),
         enabled: true,
         deleted_at: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     UserRepo
         .create(&mut conn, &user)
@@ -1013,7 +1013,7 @@ async fn test_api_key_expired_not_found_by_prefix() {
         .expect("realm create");
 
     let mut key = make_api_key(realm.id, "expired-key");
-    key.expires_at = Some(Utc::now() - chrono::Duration::hours(1));
+    key.expires_at = Some(Timestamp::now() - jiff::SignedDuration::from_hours(1));
     ApiKeyRepo
         .create(&mut conn, &key)
         .await
@@ -1280,7 +1280,7 @@ async fn test_audit_event_count_recent_failures() {
             details: serde_json::json!({"reason": "wrong_password"}),
             ip_address: Some(IpAddr::from_str("10.0.0.1").unwrap()),
             user_agent: Some("test".to_string()),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         AuditEventRepo
             .create(&mut conn, &event)
@@ -1325,7 +1325,7 @@ async fn test_audit_event_system_actor() {
         details: serde_json::json!({"version": "0.1.0"}),
         ip_address: None,
         user_agent: None,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     AuditEventRepo
         .create(&mut conn, &event)
@@ -1385,8 +1385,8 @@ async fn test_audit_event_list_recent() {
             oidc_repository::repositories::audit_event_repo::AuditEventFilter {
                 event_type: Some("event.2"),
                 realm_id: Some(realm.id),
-                from: Some(Utc::now() - chrono::Duration::minutes(1)),
-                to: Some(Utc::now() + chrono::Duration::minutes(1)),
+                from: Some(Timestamp::now() - jiff::SignedDuration::from_mins(1)),
+                to: Some(Timestamp::now() + jiff::SignedDuration::from_mins(1)),
                 ..Default::default()
             },
         )

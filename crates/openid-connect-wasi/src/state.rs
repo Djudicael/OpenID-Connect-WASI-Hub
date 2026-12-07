@@ -25,6 +25,24 @@ pub struct AppState {
     pub oidc_realm_token_services: RealmTokenServiceCache,
 }
 
+/// Returns `true` when a PostgreSQL connection URI does not enforce TLS
+/// (`require`, `verify-ca`, or `verify-full`), allowing silent downgrade to plaintext.
+pub fn database_url_lacks_enforced_tls(url: &str) -> bool {
+    let Some((_, query)) = url.split_once('?') else {
+        return true;
+    };
+    let query = query.split('#').next().unwrap_or(query);
+    let sslmode = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| k.eq_ignore_ascii_case("sslmode"))
+        .map(|(_, v)| v.to_ascii_lowercase());
+    !matches!(
+        sslmode.as_deref(),
+        Some("require" | "verify-ca" | "verify-full")
+    )
+}
+
 fn validate_encryption_key_hex(value: &str) {
     if value.len() != 64 {
         panic!(
@@ -54,8 +72,11 @@ pub struct AppConfig {
     pub port: u16,
     /// Base URL for the issuer.
     pub issuer: String,
-    /// Encryption key for cookies/JWE (64 hex chars / 32 bytes).
+    /// Primary encryption key for cookies/JWE/secrets (64 hex chars / 32 bytes).
     pub encryption_key: String,
+    /// Optional previous encryption keys (64 hex chars / 32 bytes each) retained
+    /// for zero-downtime decryption during key rotation (`OIDC_ENCRYPTION_KEY_PREVIOUS`).
+    pub previous_encryption_keys: Vec<String>,
     /// Salt for pairwise subject identifier computation.
     pub pairwise_salt: String,
     /// RSA signing key in PKCS#1 PEM format (optional, falls back to env var).
@@ -71,90 +92,60 @@ impl oidc_apikey::ApiKeyVerifierState for AppState {
 }
 
 impl AppState {
-    /// Decode the configured encryption key into raw bytes.
+    /// Decode the primary configured encryption key into raw bytes.
     pub fn decode_encryption_key(&self) -> Result<[u8; 32], oidc_core::OidcError> {
-        let bytes = hex::decode(&self.config.encryption_key).map_err(|e| {
-            oidc_core::OidcError::Internal(format!("Invalid encryption key hex: {e}"))
-        })?;
-        if bytes.len() != 32 {
-            return Err(oidc_core::OidcError::Internal(
-                "Encryption key must be 32 bytes (64 hex chars)".to_string(),
-            ));
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&bytes);
-        Ok(key)
+        oidc_core::utils::parse_encryption_key_hex(&self.config.encryption_key)
     }
 
-    /// Encrypt an arbitrary sensitive value using the server encryption key.
+    /// Decode the primary key followed by any previous rotation keys.
+    pub fn decode_encryption_key_ring(&self) -> Result<Vec<[u8; 32]>, oidc_core::OidcError> {
+        oidc_core::utils::decode_key_ring(
+            &self.config.encryption_key,
+            &self.config.previous_encryption_keys,
+        )
+    }
+
+    /// Encrypt an arbitrary sensitive value using a domain-separated HKDF-SHA256
+    /// subkey and versioned `v1:<key_id>:<b64>` envelope.
     pub fn encrypt_sensitive_value(
         &self,
         plaintext: &[u8],
     ) -> Result<String, oidc_core::OidcError> {
-        use aes_gcm::aead::Aead;
-        use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-        use base64::Engine;
-
-        let key_bytes = self.decode_encryption_key()?;
-        let cipher = Aes256Gcm::new_from_slice(&key_bytes)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("AES key error: {e}")))?;
-
-        let mut nonce_bytes = [0u8; 12];
-        getrandom::fill(&mut nonce_bytes)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("getrandom failed: {e}")))?;
-        let nonce = Nonce::from(nonce_bytes);
-
-        let ciphertext = cipher
-            .encrypt(&nonce, plaintext)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
-
-        let mut result = Vec::with_capacity(12 + ciphertext.len());
-        result.extend_from_slice(&nonce_bytes);
-        result.extend_from_slice(&ciphertext);
-
-        Ok(base64::engine::general_purpose::STANDARD.encode(&result))
+        let master = self.decode_encryption_key()?;
+        oidc_core::utils::encrypt_with_purpose(
+            &master,
+            oidc_core::utils::PURPOSE_SENSITIVE_VALUE,
+            plaintext,
+        )
     }
 
-    /// Decrypt an arbitrary sensitive value using the server encryption key.
+    /// Decrypt an arbitrary sensitive value using the encryption key ring
+    /// (supports both versioned `v1:` envelopes and legacy ciphertexts).
     pub fn decrypt_sensitive_value(
         &self,
         encrypted: &str,
     ) -> Result<Vec<u8>, oidc_core::OidcError> {
-        use aes_gcm::aead::Aead;
-        use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-        use base64::Engine;
-
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encrypted)
-            .map_err(|e| {
-                oidc_core::OidcError::Internal(format!("Invalid base64 in secret: {e}"))
-            })?;
-
-        if bytes.len() < 29 {
-            return Err(oidc_core::OidcError::Internal(
-                "Encrypted secret too short".into(),
-            ));
-        }
-
-        let (nonce_bytes, ct_and_tag) = bytes.split_at(12);
-        let key_bytes = self.decode_encryption_key()?;
-        let cipher = Aes256Gcm::new_from_slice(&key_bytes)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("AES key error: {e}")))?;
-        let nonce_arr: [u8; 12] = nonce_bytes
-            .try_into()
-            .map_err(|_| oidc_core::OidcError::Internal("Invalid nonce length".into()))?;
-        let nonce = Nonce::from(nonce_arr);
-
-        let decrypted = cipher
-            .decrypt(&nonce, ct_and_tag)
-            .map_err(|e| oidc_core::OidcError::Internal(format!("Decryption error: {e}")))?;
-
-        Ok(decrypted)
+        let keys = self.decode_encryption_key_ring()?;
+        oidc_core::utils::decrypt_with_purpose(
+            &keys,
+            oidc_core::utils::PURPOSE_SENSITIVE_VALUE,
+            encrypted,
+        )
     }
 
     /// Build state directly from a config struct (no env vars).
     pub fn from_config(config: AppConfig) -> Self {
         validate_encryption_key_hex(&config.encryption_key);
+        for prev in &config.previous_encryption_keys {
+            validate_encryption_key_hex(prev);
+        }
+        if config.issuer.starts_with("https://")
+            && database_url_lacks_enforced_tls(&config.database_url)
+        {
+            tracing::warn!(
+                "OIDC_ISSUER uses HTTPS while OIDC_DATABASE_URL does not enforce TLS (use sslmode=verify-full or sslmode=require to prevent silent downgrade off post-quantum TLS)"
+            );
+        }
 
         let token_service = Arc::new(
             oidc_oidc::tokens::JwtTokenService::with_keys(
@@ -215,6 +206,12 @@ impl AppState {
             encryption_key: std::env::var("OIDC_ENCRYPTION_KEY").expect(
                 "OIDC_ENCRYPTION_KEY environment variable must be set (64 hex chars / 32 bytes)",
             ),
+            previous_encryption_keys: oidc_core::utils::parse_previous_encryption_keys(
+                std::env::var("OIDC_ENCRYPTION_KEY_PREVIOUS").ok().as_deref(),
+            )
+            .expect(
+                "invalid OIDC_ENCRYPTION_KEY_PREVIOUS: expected comma-separated 64-hex-char keys",
+            ),
             pairwise_salt: std::env::var("OIDC_PAIRWISE_SALT").expect(
                 "OIDC_PAIRWISE_SALT environment variable must be set — a predictable salt breaks pairwise subject identifier privacy guarantees",
             ),
@@ -250,6 +247,7 @@ impl AppState {
             email_sender: self.email_sender.clone(),
             db_config: self.db_config.clone(),
             encryption_key: self.config.encryption_key.clone(),
+            previous_encryption_keys: self.config.previous_encryption_keys.clone(),
             realm_token_services: self.oidc_realm_token_services.clone(),
             pairwise_salt: self.config.pairwise_salt.clone(),
         }
@@ -270,6 +268,7 @@ mod tests {
             issuer: "http://localhost:8080".to_string(),
             encryption_key: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
                 .to_string(),
+            previous_encryption_keys: Vec::new(),
             pairwise_salt: "test-pairwise-salt".to_string(),
             signing_key: Some(realm_keys.rsa_private_pem.clone()),
             ed25519_key: Some(realm_keys.ed25519_private_pem.clone()),
@@ -366,5 +365,49 @@ mod tests {
             .decrypt_sensitive_value(&encrypted)
             .expect("decryption should succeed");
         assert_eq!(decrypted, plaintext);
+        assert!(encrypted.starts_with("v1:"));
+    }
+
+    #[test]
+    fn key_rotation_decrypts_previous_encryption_key() {
+        let old_state = AppState::from_config(test_config());
+        let encrypted = old_state
+            .encrypt_sensitive_value(b"rotated-secret")
+            .expect("encryption should succeed");
+
+        let mut rotated_config = test_config();
+        rotated_config.previous_encryption_keys = vec![rotated_config.encryption_key.clone()];
+        rotated_config.encryption_key =
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100".to_string();
+        let rotated_state = AppState::from_config(rotated_config);
+
+        assert_eq!(
+            rotated_state
+                .decrypt_sensitive_value(&encrypted)
+                .expect("rotated state should decrypt previous ciphertext"),
+            b"rotated-secret"
+        );
+    }
+
+    #[test]
+    fn database_url_lacks_enforced_tls_detects_downgradable_modes() {
+        assert!(database_url_lacks_enforced_tls(
+            "postgresql://localhost/oidc_hub"
+        ));
+        assert!(database_url_lacks_enforced_tls(
+            "postgresql://localhost/oidc_hub?sslmode=disable"
+        ));
+        assert!(database_url_lacks_enforced_tls(
+            "postgresql://localhost/oidc_hub?sslmode=prefer"
+        ));
+        assert!(!database_url_lacks_enforced_tls(
+            "postgresql://localhost/oidc_hub?sslmode=require"
+        ));
+        assert!(!database_url_lacks_enforced_tls(
+            "postgresql://localhost/oidc_hub?sslmode=verify-ca"
+        ));
+        assert!(!database_url_lacks_enforced_tls(
+            "postgresql://localhost/oidc_hub?sslmode=verify-full"
+        ));
     }
 }

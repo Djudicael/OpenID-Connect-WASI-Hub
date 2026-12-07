@@ -105,7 +105,7 @@ pub async fn create(
     if descriptor.assertion_consumer_services.is_empty() {
         return invalid("Metadata must contain an Assertion Consumer Service");
     }
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let sp=SamlServiceProvider{id:Uuid::now_v7(),realm_id:req.realm_id,name:req.name.trim().into(),entity_id:descriptor.entity_id,metadata_xml:req.metadata_xml,enabled:req.enabled.unwrap_or(true),require_signed_requests:req.require_signed_requests.unwrap_or(true),sign_responses:req.sign_responses.unwrap_or(false),sign_assertions:req.sign_assertions.unwrap_or(true),encrypt_assertions:req.encrypt_assertions.unwrap_or(false),attribute_mapping:req.attribute_mapping.unwrap_or_else(||json!({"email":"email","given_name":"firstName","family_name":"lastName","groups":"groups"})),created_at:now,updated_at:now,deleted_at:None};
     if sp.encrypt_assertions && descriptor.encryption_certs.is_empty() {
         return invalid("Encryption is enabled but the metadata has no encryption certificate");

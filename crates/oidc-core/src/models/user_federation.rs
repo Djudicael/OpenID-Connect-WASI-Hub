@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -52,11 +52,11 @@ pub struct UserFederationProvider {
     pub config: Value,
     pub import_users: bool,
     pub sync_groups: bool,
-    pub last_sync_at: Option<DateTime<Utc>>,
+    pub last_sync_at: Option<Timestamp>,
     pub last_sync_status: Option<String>,
     pub last_sync_error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl std::fmt::Debug for UserFederationProvider {
@@ -181,8 +181,8 @@ pub struct FederatedDirectoryUser {
     pub external_id: String,
     pub external_username: String,
     pub external_dn: Option<String>,
-    pub last_login_at: Option<DateTime<Utc>>,
-    pub last_synced_at: DateTime<Utc>,
+    pub last_login_at: Option<Timestamp>,
+    pub last_synced_at: Timestamp,
 }
 
 #[cfg(test)]
@@ -206,8 +206,8 @@ mod tests {
             last_sync_at: None,
             last_sync_status: None,
             last_sync_error: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         assert!(provider.validate().is_err());
         provider.gateway_url = "http://127.0.0.1:8081".into();
@@ -231,8 +231,8 @@ mod tests {
             last_sync_at: None,
             last_sync_status: None,
             last_sync_error: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         let output = format!("{provider:?}");
         assert!(output.contains("[REDACTED]"));
@@ -256,8 +256,8 @@ mod tests {
             last_sync_at: None,
             last_sync_status: None,
             last_sync_error: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         assert!(provider.validate().is_err());
         provider.config["allow_insecure_transport"] = serde_json::json!(true);

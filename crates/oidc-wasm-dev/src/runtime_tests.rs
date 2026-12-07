@@ -109,6 +109,7 @@ async fn run_checks(db_url: &str) -> Result<()> {
     info!("P3 backend: liveness and PostgreSQL readiness passed");
 
     check_database_deadline(&client, &env).await?;
+    check_pqc_tls_negotiation(&client, &env).await?;
 
     let frontend = Component::start(&super::wasm_component_path(FRONTEND_WASM), &env).await?;
     let response = client.get(frontend.url("/admin/")).send().await?;
@@ -225,6 +226,116 @@ async fn check_database_deadline(client: &Client, env: &[(String, String)]) -> R
     );
     backend.stop().await?;
     info!("P3 clocks: readiness cancels an unresponsive PostgreSQL connection");
+    Ok(())
+}
+
+async fn check_pqc_tls_negotiation(client: &Client, env: &[(String, String)]) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "localhost".into()])
+        .context("generating runtime test self-signed certificate")?;
+    let cert_der = cert.cert.der().clone();
+    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let server_cfg = Arc::new(
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .context("configuring TLS 1.3 server")?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .context("loading self-signed certificate")?,
+    );
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    let db_url = format!("postgresql://postgres@127.0.0.1:{port}/pqc?sslmode=require");
+    type NegotiatedTls = (Option<rustls::ProtocolVersion>, Option<rustls::NamedGroup>);
+    let negotiated: Arc<Mutex<Option<NegotiatedTls>>> = Arc::new(Mutex::new(None));
+    let negotiated_server = negotiated.clone();
+
+    let _tls_pg = BackgroundTask(tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        // PostgreSQL SSLRequest: length=8 (4 bytes) + code=80877103 (4 bytes).
+        let mut ssl_req = [0u8; 8];
+        if stream.read_exact(&mut ssl_req).await.is_err() {
+            return;
+        }
+        if ssl_req != [0, 0, 0, 8, 4, 210, 22, 47] {
+            return;
+        }
+        if stream.write_all(b"S").await.is_err() {
+            return;
+        }
+
+        let Ok(mut conn) = rustls::ServerConnection::new(server_cfg) else {
+            return;
+        };
+        let mut read_buf = [0u8; 8192];
+        let mut write_buf = Vec::new();
+        while conn.is_handshaking() {
+            while conn.wants_write() {
+                write_buf.clear();
+                if conn.write_tls(&mut write_buf).is_err() {
+                    return;
+                }
+                if !write_buf.is_empty() && stream.write_all(&write_buf).await.is_err() {
+                    return;
+                }
+            }
+            if !conn.is_handshaking() {
+                break;
+            }
+            let Ok(n) = stream.read(&mut read_buf).await else {
+                return;
+            };
+            if n == 0 {
+                return;
+            }
+            let mut slice = &read_buf[..n];
+            if conn.read_tls(&mut slice).is_err() || conn.process_new_packets().is_err() {
+                return;
+            }
+        }
+        while conn.wants_write() {
+            write_buf.clear();
+            if conn.write_tls(&mut write_buf).is_err() {
+                break;
+            }
+            if !write_buf.is_empty() && stream.write_all(&write_buf).await.is_err() {
+                break;
+            }
+        }
+        *negotiated_server.lock().await = Some((
+            conn.protocol_version(),
+            conn.negotiated_key_exchange_group().map(|g| g.name()),
+        ));
+    }));
+
+    let mut tls_env = env.to_vec();
+    tls_env.retain(|(name, _)| name != "OIDC_DATABASE_URL");
+    tls_env.push(("OIDC_DATABASE_URL".into(), db_url));
+    let backend = Component::start(&super::wasm_component_path(BACKEND_WASM), &tls_env).await?;
+    // Readiness completes the TLS handshake, then fails when the stub closes the socket.
+    let _ = client.get(backend.url("/health/ready")).send().await?;
+    backend.stop().await?;
+
+    let result = negotiated
+        .lock()
+        .await
+        .context("WASI backend never completed a TLS handshake against the PQC probe")?;
+    ensure!(
+        result.0 == Some(rustls::ProtocolVersion::TLSv1_3),
+        "expected TLS 1.3 negotiation from WASI component, got {:?}",
+        result.0
+    );
+    ensure!(
+        result.1 == Some(rustls::NamedGroup::X25519MLKEM768),
+        "expected X25519MLKEM768 post-quantum key exchange from WASI component, got {:?}",
+        result.1
+    );
+    info!("P3 TLS: WASI component negotiated TLS 1.3 with X25519MLKEM768");
     Ok(())
 }
 

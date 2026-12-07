@@ -46,5 +46,5 @@ pub struct RotateKeyResponse {
     /// The new raw key string (shown only once).
     pub raw_key: String,
     /// The new expiration timestamp.
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: Option<jiff::Timestamp>,
 }

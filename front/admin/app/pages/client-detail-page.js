@@ -305,9 +305,11 @@ class ClientDetailPage extends BaseComponent {
                       <label class="field-label">Request Object Encryption Alg</label>
                       <select class="field-select" .value=${client.request_object_encryption_alg || ''} @change=${(e) => this._updateField('request_object_encryption_alg', e.target.value || null)}>
                         <option value="">None</option>
-                        <option value="dir">dir (symmetric)</option>
-                        <option value="RSA-OAEP-256">RSA-OAEP-256</option>
+                        <option value="dir">dir (symmetric — AES-256-GCM)</option>
+                        <option value="ML-KEM-768">ML-KEM-768 (post-quantum KEM)</option>
+                        <option value="RSA-OAEP-256">RSA-OAEP-256 (classical)</option>
                       </select>
+                      <div class="hint">Prefer <code>dir</code> (symmetric AES-256-GCM) or <code>ML-KEM-768</code> for harvest-now/decrypt-later resilience; <code>RSA-OAEP-256</code> is classical RSA key wrapping.</div>
                     </div>
                     <div class="field">
                       <label class="field-label">Request Object Encryption Enc</label>
@@ -321,9 +323,11 @@ class ClientDetailPage extends BaseComponent {
                       <label class="field-label">ID Token Encryption Alg</label>
                       <select class="field-select" .value=${client.id_token_encrypted_response_alg || ''} @change=${(e) => this._updateField('id_token_encrypted_response_alg', e.target.value || null)}>
                         <option value="">None</option>
-                        <option value="dir">dir (symmetric)</option>
-                        <option value="RSA-OAEP-256">RSA-OAEP-256</option>
+                        <option value="dir">dir (symmetric — AES-256-GCM)</option>
+                        <option value="ML-KEM-768">ML-KEM-768 (post-quantum KEM)</option>
+                        <option value="RSA-OAEP-256">RSA-OAEP-256 (classical)</option>
                       </select>
+                      <div class="hint">Prefer <code>dir</code> (symmetric AES-256-GCM) or <code>ML-KEM-768</code> for long-lived claim confidentiality; <code>RSA-OAEP-256</code> is classical RSA key wrapping.</div>
                     </div>
                     <div class="field">
                       <label class="field-label">ID Token Encryption Enc</label>

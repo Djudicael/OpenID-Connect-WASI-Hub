@@ -161,7 +161,7 @@ pub async fn confirm_account_recovery(
         details: json!({}),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     let _ = oidc_repository::repositories::audit_event_repo::AuditEventRepo
         .create(&mut conn, &audit)

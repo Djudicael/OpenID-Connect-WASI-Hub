@@ -87,7 +87,7 @@ pub async fn password_reset_request_handler(
     // Generate reset token
     let reset_token = generate_opaque_token()?;
     let token_hash = sha2_256_hex(&reset_token);
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
 
     let password_reset = PasswordResetToken {
         id: generate_uuid_v7(),
@@ -95,7 +95,7 @@ pub async fn password_reset_request_handler(
         realm_id: realm.id,
         token_hash,
         used: false,
-        expires_at: now + chrono::Duration::minutes(15),
+        expires_at: now + jiff::SignedDuration::from_mins(15),
         created_at: now,
     };
 

@@ -141,7 +141,7 @@ fn user_property(user: &User, source: &str) -> Option<Value> {
         "locale" => Some(json!(user.locale)),
         "phone_number" => user.phone_number.as_ref().map(|v| json!(v)),
         "phone_number_verified" => user.phone_number_verified.map(|v| json!(v)),
-        "updated_at" => Some(json!(user.updated_at.timestamp())),
+        "updated_at" => Some(json!(user.updated_at.as_second())),
         _ => None,
     }
 }

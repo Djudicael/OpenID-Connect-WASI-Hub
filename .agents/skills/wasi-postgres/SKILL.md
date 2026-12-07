@@ -13,7 +13,7 @@ targets.
 
 ## Version
 
-Always use the **latest release** (currently `0.2.1`). Check with
+Always use the **latest release** (currently `0.3.0`). Check with
 `cargo info wasi-pg-client` and bump it through the `update-dependencies`
 skill. From 0.2.1 on, the wasm transport needs the P3 async executor, which
 the Hub provides through `wasip3::exports::http::handler::Guest` (see
@@ -91,7 +91,7 @@ codes) must be atomic: a conditional `UPDATE … RETURNING` or a transaction.
 ## Row mapping
 
 - Map by index with the helpers in `mapper.rs` (`mapper::uuid(row, 0)`,
-  `mapper::opt_string`, `mapper::datetime`, `mapper::ts` (bridges `chrono::DateTime<Utc>` <-> `jiff::Timestamp`), `mapper::json_string_vec`, …).
+  `mapper::opt_string`, `mapper::datetime`, `mapper::ts` (`jiff::Timestamp`), `mapper::json_string_vec`, …).
 - The `const …_COLUMNS` list sits directly above the repository and its order
   must match `map_row` indices. Update both together.
 - Rows map straight into `oidc_core::models` types. Handlers never see `Row`.

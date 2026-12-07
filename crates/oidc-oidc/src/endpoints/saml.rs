@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::http::{HeaderMap, StatusCode, header::LOCATION};
 use axum::response::{Html, IntoResponse, Response};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use oidc_core::models::{
     IdentityProvider as BrokerProvider, SamlPendingRequest, SamlRealmKey, SamlServiceProvider,
     Session, User,
@@ -58,10 +58,10 @@ fn random_token() -> String {
 
 fn tracker_sealing_key(state: &OidcState) -> Result<[u8; 32], oidc_core::OidcError> {
     let master = state.decode_encryption_key()?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"oidc-hub:saml-login-tracker:v1:");
-    hasher.update(master);
-    Ok(hasher.finalize().into())
+    Ok(oidc_core::utils::derive_subkey(
+        &master,
+        oidc_core::utils::PURPOSE_SAML_TRACKER,
+    ))
 }
 
 fn token_hash(token: &str) -> String {
@@ -84,7 +84,7 @@ async fn authenticated_user(
     let Some(session) = SessionRepo.find_by_id(&mut conn, id).await? else {
         return Ok(None);
     };
-    if session.realm_id != realm_id || session.revoked || session.expires_at <= Utc::now() {
+    if session.realm_id != realm_id || session.revoked || session.expires_at <= Timestamp::now() {
         return Ok(None);
     }
     let Some(user_id) = session.user_id else {
@@ -130,8 +130,8 @@ async fn realm_key(
                 realm_id,
                 private_key_encrypted: state.encrypt_sensitive_value(pem.as_bytes())?,
                 certificate_pem: certificate.pem(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
             };
             SamlRepo.create_key(&mut conn, &row).await?;
             SamlRepo
@@ -231,8 +231,8 @@ pub async fn idp_metadata(state: OidcState, realm_name: String) -> Response {
         sign_assertions: true,
         encrypt_assertions: false,
         attribute_mapping: serde_json::json!({}),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         deleted_at: None,
     };
     match idp_for(&state, &realm_name, realm.id, &template)
@@ -372,7 +372,7 @@ pub async fn idp_sso(
     };
     let Some((user, session)) = user_session else {
         let token = random_token();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let pending = SamlPendingRequest {
             id: uuid::Uuid::now_v7(),
             token_hash: token_hash(&token),
@@ -392,7 +392,7 @@ pub async fn idp_sso(
             relay_state: relay_state.or(decoded.relay_state),
             tracker: None,
             return_to: None,
-            expires_at: now + chrono::Duration::minutes(FLOW_TTL_MINUTES),
+            expires_at: now + jiff::SignedDuration::from_mins(FLOW_TTL_MINUTES),
             used: false,
             created_at: now,
         };
@@ -410,7 +410,7 @@ pub async fn idp_sso(
         return (StatusCode::SEE_OTHER, [(LOCATION, login)]).into_response();
     };
     let request_replay_id = format!("request:{}", parsed.id);
-    let replay_expiry = Utc::now() + chrono::Duration::minutes(FLOW_TTL_MINUTES);
+    let replay_expiry = Timestamp::now() + jiff::SignedDuration::from_mins(FLOW_TTL_MINUTES);
     match SamlRepo
         .record_assertion(&mut conn, realm.id, &request_replay_id, replay_expiry)
         .await
@@ -479,9 +479,9 @@ pub async fn idp_sso(
         in_response_to: &parsed,
         name_id: NameId::persistent_for_sp(user.id.to_string(), &sp.entity_id),
         attributes,
-        authn_instant: SystemTime::from(session.created_at),
+        authn_instant: system_time_from_timestamp(session.created_at),
         session_index: session.sid,
-        session_not_on_or_after: Some(SystemTime::from(session.expires_at)),
+        session_not_on_or_after: Some(system_time_from_timestamp(session.expires_at)),
         authn_context_class_ref: AuthnContextClassRef::PasswordProtectedTransport,
         force_encrypt_assertion: Some(sp.encrypt_assertions),
         now: SystemTime::now(),
@@ -523,8 +523,12 @@ fn render_sso_dispatch(dispatch: saml::SsoResponseDispatch) -> Response {
     }
 }
 
-pub fn datetime_from_system(value: SystemTime) -> DateTime<Utc> {
-    value.into()
+pub fn datetime_from_system(value: SystemTime) -> Timestamp {
+    Timestamp::try_from(value).unwrap_or_else(|_| Timestamp::now())
+}
+
+fn system_time_from_timestamp(value: Timestamp) -> SystemTime {
+    SystemTime::try_from(value).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 async fn broker_sp(
@@ -711,7 +715,7 @@ pub async fn broker_start(
         Ok(v) => v,
         Err(e) => return saml_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     let pending = SamlPendingRequest {
         id: uuid::Uuid::now_v7(),
         token_hash: token_hash(&token),
@@ -724,7 +728,7 @@ pub async fn broker_start(
         relay_state: Some(token),
         tracker: Some(serde_json::Value::String(sealed_tracker)),
         return_to: Some(absolute.to_string()),
-        expires_at: now + chrono::Duration::minutes(FLOW_TTL_MINUTES),
+        expires_at: now + jiff::SignedDuration::from_mins(FLOW_TTL_MINUTES),
         used: false,
         created_at: now,
     };
@@ -935,7 +939,7 @@ pub async fn broker_acs(
         Ok(Some(v)) => v,
         _ => return saml_error(StatusCode::BAD_REQUEST, "Unknown local client"),
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     let upstream_session_index = identity.session_index().map(str::to_owned);
     let session = Session {
         id: uuid::Uuid::now_v7(),
@@ -951,7 +955,7 @@ pub async fn broker_acs(
         id_token_jti: None,
         scope: vec![],
         revoked: false,
-        expires_at: now + chrono::Duration::hours(8),
+        expires_at: now + jiff::SignedDuration::from_hours(8),
         refresh_expires_at: None,
         offline_session: false,
         offline_max_expires_at: None,

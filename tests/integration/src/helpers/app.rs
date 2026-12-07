@@ -140,6 +140,7 @@ impl TestApp {
                 port,
                 issuer: issuer.clone(),
                 encryption_key: fixtures::TEST_ENCRYPTION_KEY.to_string(),
+                previous_encryption_keys: Vec::new(),
                 pairwise_salt: "test-pairwise-salt".to_string(),
                 signing_key: Some(rsa_pem.clone()),
                 ed25519_key: Some(ed_pem.clone()),
@@ -492,7 +493,7 @@ async fn seed_baseline_data(conn: &mut oidc_repository::Connection) -> (Uuid, St
         .await
         .expect("failed to seed admin user");
 
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let admin_role = oidc_core::models::Role {
         id: Uuid::new_v4(),
         realm_id,

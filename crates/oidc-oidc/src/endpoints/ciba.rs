@@ -197,7 +197,7 @@ pub async fn authentication_request(
     let encrypted_auth_req_id = state
         .encrypt_sensitive_value(auth_req_id.as_bytes())
         .map_err(OidcErrorResponse::from_internal)?;
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let request = CibaAuthenticationRequest {
         id: generate_uuid_v7(),
         auth_req_id_hash: sha2_256_hex(&auth_req_id),
@@ -221,7 +221,7 @@ pub async fn authentication_request(
         auth_time: None,
         acr: None,
         amr: vec![],
-        expires_at: now + chrono::Duration::seconds(lifetime as i64),
+        expires_at: now + jiff::SignedDuration::from_secs(lifetime as i64),
         created_at: now,
         updated_at: now,
     };
@@ -271,7 +271,7 @@ pub async fn decide_request(
         .find_user_request(&mut conn, id, account.user.id)
         .await?
         .ok_or_else(|| OidcError::NotFound("CIBA request".into()))?;
-    if request.status != "pending" || request.expires_at <= chrono::Utc::now() {
+    if request.status != "pending" || request.expires_at <= jiff::Timestamp::now() {
         return Err(OidcError::Conflict(
             "This request is no longer pending".into(),
         ));
@@ -309,7 +309,7 @@ pub async fn decide_request(
             id,
             account.user.id,
             status,
-            chrono::Utc::now(),
+            jiff::Timestamp::now(),
             &account.session.acr,
             &account.session.amr,
         )
@@ -379,7 +379,7 @@ async fn audit(
         details,
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     if let Err(error) = AuditEventRepo.create(conn, &event).await {
         tracing::warn!("failed to record CIBA event: {error}");

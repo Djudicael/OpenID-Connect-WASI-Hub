@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::OidcError;
 use oidc_core::models::{
     DirectoryUser, FederatedDirectoryUser, Group, User, UserFederationProvider,
@@ -222,7 +222,7 @@ async fn store_link(
     directory: &DirectoryUser,
     login: bool,
 ) -> Result<(), OidcError> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     UserFederationRepo
         .upsert_link(
             conn,
@@ -260,7 +260,7 @@ async fn sync_groups(
         {
             Some(group) => group,
             None => {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let group = Group {
                     id: generate_uuid_v7(),
                     realm_id: provider.realm_id,
@@ -316,7 +316,7 @@ fn new_user(realm_id: uuid::Uuid, directory: &DirectoryUser) -> User {
         attributes: directory.attributes.clone(),
         enabled: directory.enabled,
         deleted_at: None,
-        updated_at: Utc::now(),
+        updated_at: Timestamp::now(),
     }
 }
 
@@ -329,7 +329,7 @@ fn apply_directory_values(user: &mut User, directory: &DirectoryUser) {
     user.family_name = directory.family_name.clone();
     user.attributes = directory.attributes.clone();
     user.enabled = directory.enabled;
-    user.updated_at = Utc::now();
+    user.updated_at = Timestamp::now();
 }
 
 async fn gateway_post<T: for<'de> Deserialize<'de>>(

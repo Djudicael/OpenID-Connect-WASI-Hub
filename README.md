@@ -320,7 +320,8 @@ cargo run --locked -p oidc-wasm-dev -- runtime-test
 
 The command reuses the CLI's frontend/WASM builds, PostgreSQL container helper,
 development signing keys, and Wasmtime launcher. It checks database readiness,
-cancellation of an unresponsive database, embedded admin assets, outbound HTTP
+cancellation of an unresponsive database, live `X25519MLKEM768` post-quantum
+TLS 1.3 negotiation from the WASI guest, embedded admin assets, outbound HTTP
 streams, duplicate headers, error statuses, and the 16 MiB limit on collected
 WASI response bodies. It stops the test processes and any database it created
 without changing the normal development stack's runtime-state file.
@@ -332,14 +333,16 @@ command saves component logs under `target/wasi-runtime-*.log`. Browser E2E test
 require a running development stack and remain separate from these protocol checks.
 
 Dependency policy and post-quantum posture can be checked with
-`cargo deny --locked check advisories bans licenses sources`. Upstream
-`passkey-auth 0.3.2` (with `pqc` / ML-DSA), `saml 0.1.0-alpha.5`, and
-`rsa 0.10.0` resolve a single `crypto-bigint 0.7.12` (fixing
+`cargo deny --locked check advisories bans licenses sources` (with zero tracked
+advisory exceptions in `deny.toml`). Upstream `passkey-auth 0.3.2` (with `pqc`
+/ ML-DSA), `saml 0.1.0-alpha.5`, and `rsa 0.10.0` resolve a single
+`crypto-bigint 0.7.12` (fixing
 [`RUSTSEC-2026-0387`](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
 and [`RUSTSEC-2023-0071`](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
-without local patches), and `ring` is banned in `deny.toml`.
-For release checks, PQC verification commands, and tracked advisory exceptions,
-follow [dependency security checks](docs/dependency-security.md).
+without local patches), `jiff` replaces `chrono` workspace-wide (clearing
+`RUSTSEC-2026-0543`), and `ring` is banned in `deny.toml`.
+For release checks and PQC verification commands, follow
+[dependency security checks](docs/dependency-security.md).
 
 ### Browser E2E via the dev orchestrators
 

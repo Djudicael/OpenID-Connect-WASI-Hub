@@ -1,5 +1,6 @@
 //! Pure-Rust key generation for realm signing keys (WASM-compatible).
 
+use ml_dsa::Keypair as _;
 use oidc_core::OidcError;
 use oidc_core::models::RealmSigningKeys;
 use pkcs8::EncodePrivateKey;
@@ -38,7 +39,20 @@ pub fn generate_realm_keys(realm_id: uuid::Uuid) -> Result<RealmSigningKeys, Oid
 
     let ed_public_x = b64_encode(&ed_verifying.to_bytes());
 
-    let now = chrono::Utc::now();
+    // ML-DSA-65 (FIPS 204 post-quantum signing key, opt-in)
+    let mut mldsa_seed_bytes = [0u8; 32];
+    getrandom::fill(&mut mldsa_seed_bytes)
+        .map_err(|e| OidcError::Internal(format!("ML-DSA-65 RNG failed: {e}")))?;
+    let mldsa_signing =
+        ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&ml_dsa::Seed::from(mldsa_seed_bytes));
+    let mldsa_verifying = mldsa_signing.verifying_key();
+    let mldsa_private_pem = mldsa_signing
+        .to_pkcs8_pem(pkcs8::LineEnding::LF)
+        .map_err(|e| OidcError::Internal(format!("ML-DSA-65 PEM encoding failed: {e}")))?
+        .to_string();
+    let mldsa_public_key = b64_encode(mldsa_verifying.encode().as_slice());
+
+    let now = jiff::Timestamp::now();
 
     Ok(RealmSigningKeys {
         realm_id,
@@ -49,6 +63,9 @@ pub fn generate_realm_keys(realm_id: uuid::Uuid) -> Result<RealmSigningKeys, Oid
         ed25519_private_pem: ed_private_pem,
         ed25519_kid: "ed-key-1".to_string(),
         ed25519_public_x: ed_public_x,
+        ml_dsa_65_private_pem: Some(mldsa_private_pem),
+        ml_dsa_65_kid: Some("mldsa65-key-1".to_string()),
+        ml_dsa_65_public_key: Some(mldsa_public_key),
         created_at: now,
         updated_at: now,
     })
@@ -81,5 +98,13 @@ mod tests {
 
         use pkcs8::DecodePrivateKey;
         let _ = ed25519_dalek::SigningKey::from_pkcs8_pem(&keys.ed25519_private_pem).unwrap();
+        let mldsa_pem = keys.ml_dsa_65_private_pem.as_deref().unwrap();
+        assert!(mldsa_pem.contains("BEGIN PRIVATE KEY"));
+        assert!(
+            keys.ml_dsa_65_public_key
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+        );
+        let _ = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_pem(mldsa_pem).unwrap();
     }
 }

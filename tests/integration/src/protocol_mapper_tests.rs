@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::models::{
     Client, ClientType, ProtocolMapper, ProtocolMapperType, Realm, Role, Scope, User,
 };
@@ -135,7 +135,7 @@ async fn assigned_client_scopes_resolve_defaults_and_protocol_claims() {
         attributes: serde_json::json!({"department":"engineering"}),
         enabled: true,
         deleted_at: None,
-        updated_at: Utc::now(),
+        updated_at: Timestamp::now(),
     };
     UserRepo.create(&mut conn, &user).await.unwrap();
     let realm_role = Role {
@@ -145,8 +145,8 @@ async fn assigned_client_scopes_resolve_defaults_and_protocol_claims() {
         name: "employee".into(),
         description: None,
         permissions: vec![],
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     let client_role = Role {
         id: Uuid::new_v4(),
@@ -155,8 +155,8 @@ async fn assigned_client_scopes_resolve_defaults_and_protocol_claims() {
         name: "operator".into(),
         description: None,
         permissions: vec![],
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     RoleRepo.create(&mut conn, &realm_role).await.unwrap();
     RoleRepo.create(&mut conn, &client_role).await.unwrap();

@@ -31,7 +31,7 @@ impl CibaFlow {
                 .find_for_update(&mut conn, &sha2_256_hex(auth_req_id))
                 .await?
                 .ok_or(OidcError::ExpiredToken)?;
-            if request.expires_at <= chrono::Utc::now() {
+            if request.expires_at <= jiff::Timestamp::now() {
                 CibaRepo.expire(&mut conn, request.id).await?;
                 return Ok(CibaOutcome::ProtocolError(OidcError::ExpiredToken));
             }
@@ -46,8 +46,9 @@ impl CibaFlow {
             match request.status.as_str() {
                 "pending" => {
                     if let Some(last) = request.last_polled_at
-                        && chrono::Utc::now()
-                            < last + chrono::Duration::seconds(request.interval_seconds as i64)
+                        && jiff::Timestamp::now()
+                            < last
+                                + jiff::SignedDuration::from_secs(request.interval_seconds as i64)
                     {
                         request.interval_seconds = (request.interval_seconds + 5).min(60);
                         CibaRepo
@@ -138,7 +139,7 @@ impl CibaFlow {
                         nonce: None,
                         at_hash: Some(oidc_core::utils::compute_at_hash(&access_token)),
                         c_hash: None,
-                        auth_time: request.auth_time.map(|v| v.timestamp()),
+                        auth_time: request.auth_time.map(|v| v.as_second()),
                         sid: Some(sid.clone()),
                         email: Some(user.email.clone()),
                         email_verified: Some(user.email_verified),
@@ -157,7 +158,7 @@ impl CibaFlow {
                         locale: Some(user.locale.clone()),
                         phone_number: user.phone_number.clone(),
                         phone_number_verified: user.phone_number_verified,
-                        updated_at: Some(user.updated_at.timestamp()),
+                        updated_at: Some(user.updated_at.as_second()),
                         acr: request.acr.clone(),
                         amr: Some(request.amr.clone()),
                         azp: None,
@@ -172,7 +173,7 @@ impl CibaFlow {
                 .await?;
             let id_token = crate::flows::maybe_encrypt_id_token(state, &id_token, &client)?;
             let refresh_token = generate_opaque_token()?;
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
             let session = Session {
                 id: generate_uuid_v7(),
                 sid,
@@ -185,8 +186,8 @@ impl CibaFlow {
                 id_token_jti: None,
                 scope: scopes.clone(),
                 revoked: false,
-                expires_at: now + chrono::Duration::minutes(15),
-                refresh_expires_at: Some(now + chrono::Duration::days(7)),
+                expires_at: now + jiff::SignedDuration::from_mins(15),
+                refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((7) * 24)),
                 offline_session: false,
                 offline_max_expires_at: None,
                 created_at: now,

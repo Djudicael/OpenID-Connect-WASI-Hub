@@ -18,17 +18,17 @@ pub struct AccountRecoveryToken {
     /// SHA-256 hash of the recovery token (one-way, like password reset tokens).
     pub token_hash: String,
     /// When the token expires (24 hours from creation).
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
     /// Whether the token has been used.
     pub used: bool,
     /// When the token was used.
-    pub used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub used_at: Option<jiff::Timestamp>,
     /// The admin who initiated the recovery.
     pub created_by: Uuid,
     /// IP address of the admin who created the token.
     pub creator_ip: Option<String>,
     /// When the token was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }
 
 impl AccountRecoveryToken {
@@ -47,8 +47,8 @@ impl AccountRecoveryToken {
     ) -> Result<(Self, String), OidcError> {
         let raw_token = generate_opaque_token()?;
         let token_hash = sha2_256_hex(&raw_token);
-        let now = chrono::Utc::now();
-        let expires_at = now + chrono::Duration::hours(24);
+        let now = jiff::Timestamp::now();
+        let expires_at = now + jiff::SignedDuration::from_hours(24);
 
         let entity = Self {
             id: Uuid::new_v4(),
@@ -68,7 +68,7 @@ impl AccountRecoveryToken {
 
     /// Check whether this token has expired.
     pub fn is_expired(&self) -> bool {
-        chrono::Utc::now() > self.expires_at
+        jiff::Timestamp::now() > self.expires_at
     }
 
     /// Validate a raw token against this stored record.
@@ -132,9 +132,9 @@ mod tests {
         assert!(token.used_at.is_none());
 
         // Expiry should be ~24 hours from now
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let diff = token.expires_at - now;
-        assert!(diff.num_hours() >= 23 && diff.num_hours() <= 24);
+        assert!(diff.as_hours() >= 23 && diff.as_hours() <= 24);
     }
 
     #[test]
@@ -162,7 +162,7 @@ mod tests {
         assert!(!token.is_expired());
 
         // Set expiry to the past
-        token.expires_at = chrono::Utc::now() - chrono::Duration::hours(1);
+        token.expires_at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1);
         assert!(token.is_expired());
 
         // Validation should fail with TokenExpired
@@ -182,7 +182,7 @@ mod tests {
 
         // Mark as used
         token.used = true;
-        token.used_at = Some(chrono::Utc::now());
+        token.used_at = Some(jiff::Timestamp::now());
 
         // Validation should fail
         let result = token.validate(&raw);

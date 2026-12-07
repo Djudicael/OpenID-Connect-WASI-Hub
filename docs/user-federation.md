@@ -95,6 +95,8 @@ Add the public CA certificate to the configuration when LDAPS or StartTLS uses a
 
 Keep the rest of the directory fields in the same object. The server certificate must still match the hostname in the directory URL and be valid at the time of the connection.
 
+To prevent silent fallback to TLS 1.2 against TLS 1.3-capable directories (and guarantee `X25519MLKEM768` post-quantum key exchange eligibility), also set `"tls_1_3_only": true` in the directory configuration.
+
 ## Import and synchronize users
 
 Enable **Import users** to create local profile records without local passwords.

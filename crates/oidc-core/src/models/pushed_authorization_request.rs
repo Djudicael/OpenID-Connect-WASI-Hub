@@ -19,9 +19,9 @@ pub struct PushedAuthorizationRequest {
     /// The original request parameters as JSON.
     pub request_params: serde_json::Value,
     /// When this PAR expires.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
     /// Whether this PAR has already been used.
     pub used: bool,
     /// When this PAR was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }

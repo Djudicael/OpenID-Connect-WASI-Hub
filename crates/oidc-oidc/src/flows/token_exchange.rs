@@ -426,7 +426,7 @@ impl TokenExchangeFlow {
             .await?;
 
         let access_hash = sha2_256_hex(&access_token);
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let sid = oidc_core::utils::generate_sid().unwrap_or_default();
 
         let session = Session {
@@ -441,7 +441,7 @@ impl TokenExchangeFlow {
             id_token_jti: None,
             scope: scopes.to_vec(),
             revoked: false,
-            expires_at: now + chrono::Duration::minutes(15),
+            expires_at: now + jiff::SignedDuration::from_mins(15),
             refresh_expires_at: None,
             offline_session: false,
             offline_max_expires_at: None,
@@ -537,7 +537,7 @@ impl TokenExchangeFlow {
         let refresh_token_value = generate_opaque_token()?;
         let access_hash = sha2_256_hex(&access_token);
         let refresh_hash = sha2_256_hex(&refresh_token_value);
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let token_family_id = generate_uuid_v7();
         let sid = oidc_core::utils::generate_sid().unwrap_or_default();
 
@@ -553,8 +553,8 @@ impl TokenExchangeFlow {
             id_token_jti: None,
             scope: scopes.to_vec(),
             revoked: false,
-            expires_at: now + chrono::Duration::minutes(15),
-            refresh_expires_at: Some(now + chrono::Duration::days(7)),
+            expires_at: now + jiff::SignedDuration::from_mins(15),
+            refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((7) * 24)),
             offline_session: false,
             offline_max_expires_at: None,
             created_at: now,
@@ -657,7 +657,7 @@ impl TokenExchangeFlow {
             custom_claims: mapped_claims.id_token,
             additional_audiences: mapped_claims.id_audiences,
             at_hash: Some(at_hash),
-            auth_time: Some(chrono::Utc::now().timestamp()),
+            auth_time: Some(jiff::Timestamp::now().as_second()),
             acr: Some(oidc_core::utils::ACR_BRONZE.to_string()),
             amr: Some(vec![oidc_core::utils::AMR_TOKEN_EXCHANGE.to_string()]),
             // Set azp when resource indicator is present (OIDC Core §2, RFC 8707)
@@ -686,7 +686,7 @@ impl TokenExchangeFlow {
         let id_token = crate::flows::maybe_encrypt_id_token(state, &id_token, client)?;
 
         let access_hash = sha2_256_hex(&access_token);
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let sid = oidc_core::utils::generate_sid().unwrap_or_default();
 
         let session = Session {
@@ -701,7 +701,7 @@ impl TokenExchangeFlow {
             id_token_jti: None,
             scope: scopes.to_vec(),
             revoked: false,
-            expires_at: now + chrono::Duration::minutes(15),
+            expires_at: now + jiff::SignedDuration::from_mins(15),
             refresh_expires_at: None,
             offline_session: false,
             offline_max_expires_at: None,

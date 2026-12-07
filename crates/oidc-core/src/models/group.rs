@@ -14,8 +14,8 @@ mod tests {
             name: "engineering".into(),
             description: Some("Engineering team".into()),
             parent_id: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 
@@ -114,9 +114,9 @@ pub struct Group {
     /// Parent group ID for hierarchical groups.
     pub parent_id: Option<Uuid>,
     /// When the group was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
     /// When the group was last updated.
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: jiff::Timestamp,
 }
 
 impl Group {

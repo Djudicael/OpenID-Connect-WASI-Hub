@@ -129,7 +129,7 @@ impl SamlRepo {
         conn: &mut Connection,
         realm_id: Uuid,
         assertion_id: &str,
-        expires_at: chrono::DateTime<chrono::Utc>,
+        expires_at: jiff::Timestamp,
     ) -> Result<bool, OidcError> {
         let count=conn.execute_params("INSERT INTO saml_assertion_replays(assertion_id,realm_id,expires_at) VALUES($1,$2,$3) ON CONFLICT(realm_id,assertion_id) DO NOTHING", &[&assertion_id,&realm_id,&mapper::ts(expires_at)]).await.map_err(mapper::pg_err)?;
         Ok(count == 1)

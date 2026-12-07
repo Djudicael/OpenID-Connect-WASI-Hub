@@ -153,6 +153,7 @@ impl SigningKeyRepo {
         let algo_str: String = mapper::string(row, 3)?;
         let algorithm = match algo_str.as_str() {
             "RS256" => Algorithm::Rs256,
+            "ML-DSA-65" => Algorithm::MlDsa65,
             _ => Algorithm::EdDSA,
         };
         Ok(SigningKey {

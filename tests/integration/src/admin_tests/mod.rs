@@ -410,8 +410,11 @@ async fn test_reencrypt_legacy_secrets_maintenance_endpoint() {
             ed25519_private_pem: ed_private_pem,
             ed25519_kid: "ed-key-1".to_string(),
             ed25519_public_x: URL_SAFE_NO_PAD.encode(ed_verifying.to_bytes()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            ml_dsa_65_private_pem: None,
+            ml_dsa_65_kid: None,
+            ml_dsa_65_public_key: None,
+            created_at: jiff::Timestamp::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     };
 

@@ -5,9 +5,7 @@
 unmaintained = "workspace"
 unsound = "workspace"
 yanked = "warn"
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; PostgreSQL timestamps already bridge to jiff at the oidc-repository boundary, and migrating the remaining chrono usages across the workspace to jiff is tracked as a dedicated follow-up." },
-]
+ignore = []
 
 [licenses]
 allow = [

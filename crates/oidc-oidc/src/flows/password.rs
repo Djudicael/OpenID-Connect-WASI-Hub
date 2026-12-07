@@ -271,7 +271,7 @@ impl PasswordFlow {
                     details: serde_json::json!({"email": email}),
                     ip_address: None,
                     user_agent: None,
-                    created_at: chrono::Utc::now(),
+                    created_at: jiff::Timestamp::now(),
                 };
                 let _ = AuditEventRepo.create(&mut conn, &audit).await;
                 return Err(OidcError::AuthenticationFailed(
@@ -442,7 +442,7 @@ impl PasswordFlow {
                 nonce: None,
                 at_hash: Some(at_hash),
                 c_hash: None,
-                auth_time: Some(chrono::Utc::now().timestamp()),
+                auth_time: Some(jiff::Timestamp::now().as_second()),
                 sid: Some(sid.clone()),
                 email: Some(user.email.clone()),
                 email_verified: Some(user.email_verified),
@@ -461,7 +461,7 @@ impl PasswordFlow {
                 locale: Some(user.locale.clone()),
                 phone_number: user.phone_number.clone(),
                 phone_number_verified: user.phone_number_verified,
-                updated_at: Some(user.updated_at.timestamp()),
+                updated_at: Some(user.updated_at.as_second()),
                 acr: Some(acr.clone()),
                 amr: Some(amr.clone()),
                 azp: None, // Password flow does not currently support resource indicators
@@ -483,7 +483,7 @@ impl PasswordFlow {
             let refresh_token = generate_opaque_token()?;
 
             // Store session
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
             let session = Session {
                 id: generate_uuid_v7(),
                 sid,
@@ -501,8 +501,8 @@ impl PasswordFlow {
                 id_token_jti: None,
                 scope: scopes.clone(),
                 revoked: false,
-                expires_at: now + chrono::Duration::minutes(15),
-                refresh_expires_at: Some(now + chrono::Duration::days(7)),
+                expires_at: now + jiff::SignedDuration::from_mins(15),
+                refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((7) * 24)),
                 offline_session: false,
                 offline_max_expires_at: None,
                 created_at: now,

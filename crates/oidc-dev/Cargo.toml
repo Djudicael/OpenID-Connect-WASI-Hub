@@ -50,4 +50,4 @@ portpicker = { workspace = true }
 oidc-core = { workspace = true }
 oidc-oidc = { workspace = true }
 uuid = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }

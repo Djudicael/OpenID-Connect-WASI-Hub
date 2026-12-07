@@ -59,7 +59,7 @@ impl RefreshTokenFlow {
                 return Err(OidcError::InvalidRequest);
             }
 
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
             let refresh_expired = session
                 .refresh_expires_at
                 .is_none_or(|expiry| expiry <= now);
@@ -115,7 +115,7 @@ impl RefreshTokenFlow {
                 Some(_) => return Err(OidcError::InvalidRequest),
                 None => return Err(OidcError::InvalidRequest),
             };
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
             if session
                 .refresh_expires_at
                 .is_none_or(|expiry| expiry <= now)
@@ -228,7 +228,7 @@ impl RefreshTokenFlow {
                 custom_claims: mapped_claims.id_token,
                 additional_audiences: mapped_claims.id_audiences,
                 at_hash: Some(at_hash),
-                auth_time: Some(chrono::Utc::now().timestamp()),
+                auth_time: Some(jiff::Timestamp::now().as_second()),
                 sid: Some(sid.clone()),
                 email: Some(user.email.clone()),
                 email_verified: Some(user.email_verified),
@@ -255,17 +255,17 @@ impl RefreshTokenFlow {
             let new_access_hash = sha2_256_hex(&access_token);
             let new_refresh_token_value = generate_opaque_token()?;
             let new_refresh_hash = Some(sha2_256_hex(&new_refresh_token_value));
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
             let refresh_expires_at = if let Some(policy) = offline_policy {
                 let maximum = session
                     .offline_max_expires_at
                     .ok_or(OidcError::InvalidRequest)?;
                 Some(std::cmp::min(
-                    now + chrono::Duration::seconds(policy.idle_seconds),
+                    now + jiff::SignedDuration::from_secs(policy.idle_seconds),
                     maximum,
                 ))
             } else {
-                Some(now + chrono::Duration::days(7))
+                Some(now + jiff::SignedDuration::from_hours((7) * 24))
             };
 
             let new_session = Session {
@@ -280,7 +280,7 @@ impl RefreshTokenFlow {
                 id_token_jti: None,
                 scope: scopes.clone(),
                 revoked: false,
-                expires_at: now + chrono::Duration::minutes(15),
+                expires_at: now + jiff::SignedDuration::from_mins(15),
                 refresh_expires_at,
                 offline_session: session.offline_session,
                 offline_max_expires_at: session.offline_max_expires_at,
@@ -309,7 +309,7 @@ impl RefreshTokenFlow {
                 "token_type": token_type,
                 "expires_in": 900,
                 "refresh_token": new_refresh_token_value,
-                "refresh_expires_in": refresh_expires_at.map(|expiry| (expiry - now).num_seconds()),
+                "refresh_expires_in": refresh_expires_at.map(|expiry| (expiry - now).as_secs()),
                 "id_token": id_token,
                 "scope": scopes.join(" "),
             }))

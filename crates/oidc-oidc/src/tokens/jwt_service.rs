@@ -1,4 +1,6 @@
 use ed25519_dalek::SigningKey;
+use ml_dsa::Keypair as _;
+use ml_dsa::signature::Signer as _;
 use oidc_core::errors::OidcError;
 use oidc_core::models::signing_key::Algorithm;
 use oidc_core::traits::Clock;
@@ -195,7 +197,8 @@ pub struct IdTokenClaims {
     pub custom_claims: serde_json::Map<String, serde_json::Value>,
 }
 
-/// A JWK (JSON Web Key) entry for JWKS endpoint — supports RSA and OKP (Ed25519).
+/// A JWK (JSON Web Key) entry for JWKS endpoint — supports RSA, OKP (Ed25519),
+/// and AKP (Algorithm Key Pair — FIPS 204 ML-DSA-65).
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Jwk {
@@ -219,6 +222,16 @@ pub enum Jwk {
         crv: String,
         x: String,
     },
+    /// AKP (Algorithm Key Pair) public key — FIPS 204 ML-DSA-65.
+    Akp {
+        kty: String,
+        kid: String,
+        alg: String,
+        #[serde(rename = "use")]
+        key_use: String,
+        #[serde(rename = "pub")]
+        public_key: String,
+    },
 }
 
 /// JWKS document.
@@ -227,13 +240,15 @@ pub struct Jwks {
     pub keys: Vec<Jwk>,
 }
 
-/// Pure-Rust JWT token service using RS256 and EdDSA (WASM-compatible).
+/// Pure-Rust JWT token service using RS256, EdDSA, and opt-in ML-DSA-65 (WASM-compatible).
 pub struct JwtTokenService {
     issuer: String,
     rsa_private_key: PrivateKey,
     rsa_kid: String,
     ed_signing_key: SigningKey,
     ed_kid: String,
+    mldsa65_signing_key: Option<ml_dsa::SigningKey<ml_dsa::MlDsa65>>,
+    mldsa65_kid: Option<String>,
     access_token_ttl_secs: i64,
     access_token_algorithm: Algorithm,
     id_token_ttl_secs: i64,
@@ -248,6 +263,8 @@ impl Clone for JwtTokenService {
             rsa_kid: self.rsa_kid.clone(),
             ed_signing_key: self.ed_signing_key.clone(),
             ed_kid: self.ed_kid.clone(),
+            mldsa65_signing_key: self.mldsa65_signing_key.clone(),
+            mldsa65_kid: self.mldsa65_kid.clone(),
             access_token_ttl_secs: self.access_token_ttl_secs,
             access_token_algorithm: self.access_token_algorithm,
             id_token_ttl_secs: self.id_token_ttl_secs,
@@ -265,6 +282,8 @@ impl JwtTokenService {
             rsa_kid: self.rsa_kid.clone(),
             ed_signing_key: self.ed_signing_key.clone(),
             ed_kid: self.ed_kid.clone(),
+            mldsa65_signing_key: self.mldsa65_signing_key.clone(),
+            mldsa65_kid: self.mldsa65_kid.clone(),
             access_token_ttl_secs: self.access_token_ttl_secs,
             access_token_algorithm: self.access_token_algorithm,
             id_token_ttl_secs: self.id_token_ttl_secs,
@@ -311,6 +330,13 @@ impl JwtTokenService {
         let issuer = issuer.into();
         let (rsa_private_key, rsa_kid) = load_rsa_key(rsa_pem.as_deref())?;
         let (ed_signing_key, ed_kid) = load_ed25519_key(ed_pem.as_deref())?;
+        let (mldsa65_signing_key, mldsa65_kid) = load_optional_mldsa65_key(None)?;
+        let access_token_algorithm = configured_access_token_algorithm()?;
+        if access_token_algorithm == Algorithm::MlDsa65 && mldsa65_signing_key.is_none() {
+            return Err(OidcError::Internal(
+                "OIDC_ACCESS_TOKEN_SIGNING_ALG=ML-DSA-65 requires OIDC_MLDSA65_KEY".into(),
+            ));
+        }
 
         Ok(Self {
             issuer,
@@ -318,8 +344,10 @@ impl JwtTokenService {
             rsa_kid,
             ed_signing_key,
             ed_kid,
+            mldsa65_signing_key,
+            mldsa65_kid,
             access_token_ttl_secs: 900,
-            access_token_algorithm: configured_access_token_algorithm()?,
+            access_token_algorithm,
             id_token_ttl_secs: 3600,
             clock: Arc::new(oidc_core::traits::clock::SystemClock),
         })
@@ -330,6 +358,7 @@ impl JwtTokenService {
         let issuer = issuer.into();
         let (rsa_private_key, rsa_kid) = load_rsa_key(None)?;
         let (ed_signing_key, ed_kid) = load_ed25519_key(None)?;
+        let (mldsa65_signing_key, mldsa65_kid) = load_optional_mldsa65_key(None)?;
 
         Ok(Self {
             issuer,
@@ -337,6 +366,8 @@ impl JwtTokenService {
             rsa_kid,
             ed_signing_key,
             ed_kid,
+            mldsa65_signing_key,
+            mldsa65_kid,
             access_token_ttl_secs: 900,
             access_token_algorithm: configured_access_token_algorithm()?,
             id_token_ttl_secs: 3600,
@@ -352,6 +383,28 @@ impl JwtTokenService {
         ed25519_private_pem: &str,
         ed25519_kid: &str,
     ) -> Result<Self, OidcError> {
+        Self::from_pems_with_mldsa65(
+            issuer,
+            rsa_private_pem,
+            rsa_kid,
+            ed25519_private_pem,
+            ed25519_kid,
+            None,
+            None,
+        )
+    }
+
+    /// Create a token service from explicit PEM keys including an optional
+    /// FIPS 204 ML-DSA-65 signing key.
+    pub fn from_pems_with_mldsa65(
+        issuer: impl Into<String>,
+        rsa_private_pem: &str,
+        rsa_kid: &str,
+        ed25519_private_pem: &str,
+        ed25519_kid: &str,
+        mldsa65_private_pem: Option<&str>,
+        mldsa65_kid: Option<&str>,
+    ) -> Result<Self, OidcError> {
         let issuer = issuer.into();
 
         use rsa::pkcs1::DecodeRsaPrivateKey;
@@ -362,17 +415,43 @@ impl JwtTokenService {
         let ed_signing_key = SigningKey::from_pkcs8_pem(ed25519_private_pem)
             .map_err(|e| OidcError::Internal(format!("invalid Ed25519 PEM: {e}")))?;
 
+        let (mldsa65_signing_key, mldsa65_kid) = match mldsa65_private_pem {
+            Some(pem) => {
+                let key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_pem(pem)
+                    .map_err(|e| OidcError::Internal(format!("invalid ML-DSA-65 PEM: {e}")))?;
+                let kid = mldsa65_kid.unwrap_or("mldsa65-key-1").to_string();
+                (Some(key), Some(kid))
+            }
+            None => (None, None),
+        };
+
         Ok(Self {
             issuer,
             rsa_private_key,
             rsa_kid: rsa_kid.to_string(),
             ed_signing_key,
             ed_kid: ed25519_kid.to_string(),
+            mldsa65_signing_key,
+            mldsa65_kid,
             access_token_ttl_secs: 900,
             access_token_algorithm: configured_access_token_algorithm()?,
             id_token_ttl_secs: 3600,
             clock: Arc::new(oidc_core::traits::clock::SystemClock),
         })
+    }
+
+    /// Attach an opt-in FIPS 204 ML-DSA-65 signing key (PKCS#8 PEM) to this token service.
+    pub fn with_mldsa65_key(
+        mut self,
+        mldsa65_private_pem: &str,
+        mldsa65_kid: impl Into<String>,
+    ) -> Result<Self, OidcError> {
+        use pkcs8::DecodePrivateKey;
+        let key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_pem(mldsa65_private_pem)
+            .map_err(|e| OidcError::Internal(format!("invalid ML-DSA-65 PEM: {e}")))?;
+        self.mldsa65_signing_key = Some(key);
+        self.mldsa65_kid = Some(mldsa65_kid.into());
+        Ok(self)
     }
 
     /// Override access-token signing for an explicitly configured application.
@@ -391,30 +470,55 @@ impl JwtTokenService {
         ed_kid: &str,
         ed_x_b64: &str,
     ) -> Jwks {
-        let rsa_jwk = Jwk::Rsa {
-            kty: "RSA".to_string(),
-            kid: rsa_kid.to_string(),
-            alg: "RS256".to_string(),
-            key_use: "sig".to_string(),
-            n: rsa_n_b64.to_string(),
-            e: rsa_e_b64.to_string(),
-        };
-
-        let ed_jwk = Jwk::Okp {
-            kty: "OKP".to_string(),
-            kid: ed_kid.to_string(),
-            alg: "EdDSA".to_string(),
-            key_use: "sig".to_string(),
-            crv: "Ed25519".to_string(),
-            x: ed_x_b64.to_string(),
-        };
-
-        Jwks {
-            keys: vec![rsa_jwk, ed_jwk],
-        }
+        Self::jwks_from_public_keys_with_mldsa65(
+            rsa_kid, rsa_n_b64, rsa_e_b64, ed_kid, ed_x_b64, None, None,
+        )
     }
 
-    /// Build a JWKS document from the public keys (RSA + Ed25519).
+    /// Build a JWKS from public key components, including an optional FIPS 204
+    /// ML-DSA-65 AKP key when configured for the realm.
+    pub fn jwks_from_public_keys_with_mldsa65(
+        rsa_kid: &str,
+        rsa_n_b64: &str,
+        rsa_e_b64: &str,
+        ed_kid: &str,
+        ed_x_b64: &str,
+        mldsa65_kid: Option<&str>,
+        mldsa65_pub_b64: Option<&str>,
+    ) -> Jwks {
+        let mut keys = vec![
+            Jwk::Rsa {
+                kty: "RSA".to_string(),
+                kid: rsa_kid.to_string(),
+                alg: "RS256".to_string(),
+                key_use: "sig".to_string(),
+                n: rsa_n_b64.to_string(),
+                e: rsa_e_b64.to_string(),
+            },
+            Jwk::Okp {
+                kty: "OKP".to_string(),
+                kid: ed_kid.to_string(),
+                alg: "EdDSA".to_string(),
+                key_use: "sig".to_string(),
+                crv: "Ed25519".to_string(),
+                x: ed_x_b64.to_string(),
+            },
+        ];
+
+        if let (Some(kid), Some(public_key)) = (mldsa65_kid, mldsa65_pub_b64) {
+            keys.push(Jwk::Akp {
+                kty: "AKP".to_string(),
+                kid: kid.to_string(),
+                alg: "ML-DSA-65".to_string(),
+                key_use: "sig".to_string(),
+                public_key: public_key.to_string(),
+            });
+        }
+
+        Jwks { keys }
+    }
+
+    /// Build a JWKS document from the public keys (RSA + Ed25519 + optional ML-DSA-65).
     pub fn jwks(&self) -> Result<Jwks, OidcError> {
         let public_key = PublicKey::from(&self.rsa_private_key);
 
@@ -442,9 +546,19 @@ impl JwtTokenService {
             x,
         };
 
-        Ok(Jwks {
-            keys: vec![rsa_jwk, ed_jwk],
-        })
+        let mut keys = vec![rsa_jwk, ed_jwk];
+        if let (Some(mldsa_key), Some(mldsa_kid)) = (&self.mldsa65_signing_key, &self.mldsa65_kid) {
+            let pub_b64 = b64_encode(mldsa_key.verifying_key().encode().as_slice());
+            keys.push(Jwk::Akp {
+                kty: "AKP".to_string(),
+                kid: mldsa_kid.clone(),
+                alg: "ML-DSA-65".to_string(),
+                key_use: "sig".to_string(),
+                public_key: pub_b64,
+            });
+        }
+
+        Ok(Jwks { keys })
     }
 
     fn now(&self) -> i64 {
@@ -522,11 +636,50 @@ impl JwtTokenService {
         Ok(signature.to_vec())
     }
 
+    /// Encode a JWT with FIPS 204 ML-DSA-65 signing (opt-in post-quantum signature).
+    fn encode_jwt_mldsa65<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
+        let kid = self
+            .mldsa65_kid
+            .as_deref()
+            .ok_or_else(|| OidcError::Internal("ML-DSA-65 signing key is not configured".into()))?;
+        let header = JwtHeader {
+            alg: "ML-DSA-65".to_string(),
+            typ: "JWT".to_string(),
+            kid: kid.to_string(),
+        };
+
+        let header_json = serde_json::to_string(&header)
+            .map_err(|e| OidcError::Internal(format!("jwt header serialize: {e}")))?;
+        let claims_json = serde_json::to_string(claims)
+            .map_err(|e| OidcError::Internal(format!("jwt claims serialize: {e}")))?;
+
+        let header_b64 = b64_encode(header_json.as_bytes());
+        let claims_b64 = b64_encode(claims_json.as_bytes());
+        let signing_input = format!("{}.{}", header_b64, claims_b64);
+
+        let signature = self.sign_mldsa65_raw(signing_input.as_bytes())?;
+        let signature_b64 = b64_encode(&signature);
+
+        Ok(format!("{}.{}", signing_input, signature_b64))
+    }
+
     /// Sign data with Ed25519 (EdDSA) — raw bytes in, raw 64-byte signature out.
     fn sign_eddsa_raw(&self, data: &[u8]) -> Result<Vec<u8>, OidcError> {
         use ed25519_dalek::Signer;
         let signature = self.ed_signing_key.sign(data);
         Ok(signature.to_vec())
+    }
+
+    /// Sign data with FIPS 204 ML-DSA-65 (pure mode, empty context).
+    fn sign_mldsa65_raw(&self, data: &[u8]) -> Result<Vec<u8>, OidcError> {
+        let key = self
+            .mldsa65_signing_key
+            .as_ref()
+            .ok_or_else(|| OidcError::Internal("ML-DSA-65 signing key is not configured".into()))?;
+        let sig = key
+            .try_sign(data)
+            .map_err(|_| OidcError::Internal("ML-DSA-65 sign failed".into()))?;
+        Ok(sig.encode().as_slice().to_vec())
     }
 
     /// Verify a JWT and return the payload.
@@ -555,6 +708,10 @@ impl JwtTokenService {
             }
             "EdDSA" => {
                 self.verify_eddsa(signing_input.as_bytes(), &signature)
+                    .map_err(|_| OidcError::InvalidTokenSignature)?;
+            }
+            "ML-DSA-65" => {
+                self.verify_mldsa65(signing_input.as_bytes(), &signature)
                     .map_err(|_| OidcError::InvalidTokenSignature)?;
             }
             _ => {
@@ -598,9 +755,32 @@ impl JwtTokenService {
             .map_err(|_| OidcError::InvalidTokenSignature)
     }
 
+    /// Verify FIPS 204 ML-DSA-65 signature (pure mode, empty context).
+    fn verify_mldsa65(&self, data: &[u8], signature: &[u8]) -> Result<(), OidcError> {
+        let key = self
+            .mldsa65_signing_key
+            .as_ref()
+            .ok_or(OidcError::InvalidTokenSignature)?;
+        let encoded: ml_dsa::EncodedSignature<ml_dsa::MlDsa65> = signature
+            .try_into()
+            .map_err(|_| OidcError::InvalidTokenSignature)?;
+        let sig = ml_dsa::Signature::<ml_dsa::MlDsa65>::decode(&encoded)
+            .ok_or(OidcError::InvalidTokenSignature)?;
+        if key.verifying_key().verify_with_context(data, &[], &sig) {
+            Ok(())
+        } else {
+            Err(OidcError::InvalidTokenSignature)
+        }
+    }
+
     /// Sign claims with EdDSA and return the JWT string.
     pub fn sign_eddsa<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
         self.encode_jwt_eddsa(claims)
+    }
+
+    /// Sign claims with opt-in FIPS 204 ML-DSA-65 and return the JWT string.
+    pub fn sign_mldsa65<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
+        self.encode_jwt_mldsa65(claims)
     }
 
     /// Verify an EdDSA-signed JWT token and return the claims.
@@ -1000,8 +1180,9 @@ fn parse_access_token_algorithm(value: Option<&str>) -> Result<Algorithm, OidcEr
     match value {
         None | Some("RS256") => Ok(Algorithm::Rs256),
         Some("EdDSA") => Ok(Algorithm::EdDSA),
+        Some("ML-DSA-65") => Ok(Algorithm::MlDsa65),
         _ => Err(OidcError::Internal(
-            "OIDC_ACCESS_TOKEN_SIGNING_ALG must be RS256 or EdDSA".into(),
+            "OIDC_ACCESS_TOKEN_SIGNING_ALG must be RS256, EdDSA, or ML-DSA-65".into(),
         )),
     }
 }
@@ -1050,6 +1231,27 @@ fn load_ed25519_key(pem_override: Option<&str>) -> Result<(SigningKey, String), 
         .map_err(|e| OidcError::Internal(format!("invalid OIDC_ED25519_KEY PEM: {e}")))?;
     let kid = std::env::var("OIDC_ED25519_KID").unwrap_or_else(|_| "ed-key-1".to_string());
     Ok((signing_key, kid))
+}
+
+/// Load an optional opt-in ML-DSA-65 private key from `OIDC_MLDSA65_KEY` env var (PKCS#8 PEM).
+fn load_optional_mldsa65_key(
+    pem_override: Option<&str>,
+) -> Result<(Option<ml_dsa::SigningKey<ml_dsa::MlDsa65>>, Option<String>), OidcError> {
+    let pem = match pem_override {
+        Some(p) => Some(p.to_string()),
+        None => match std::env::var("OIDC_MLDSA65_KEY") {
+            Ok(val) if !val.trim().is_empty() => Some(val),
+            _ => None,
+        },
+    };
+    let Some(pem) = pem else {
+        return Ok((None, None));
+    };
+    use pkcs8::DecodePrivateKey;
+    let signing_key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_pem(&pem)
+        .map_err(|e| OidcError::Internal(format!("invalid OIDC_MLDSA65_KEY PEM: {e}")))?;
+    let kid = std::env::var("OIDC_MLDSA65_KID").unwrap_or_else(|_| "mldsa65-key-1".to_string());
+    Ok((Some(signing_key), Some(kid)))
 }
 
 #[async_trait::async_trait]
@@ -1144,6 +1346,7 @@ impl TokenService for JwtTokenService {
         match self.access_token_algorithm {
             Algorithm::Rs256 => self.encode_jwt(&claims),
             Algorithm::EdDSA => self.encode_jwt_eddsa(&claims),
+            Algorithm::MlDsa65 => self.encode_jwt_mldsa65(&claims),
         }
     }
 
@@ -1907,7 +2110,7 @@ mod tests {
     #[test]
     fn test_verify_client_assertion_ed25519_roundtrip() {
         use ed25519_dalek::Signer;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
 
         // 1. Generate a client Ed25519 key pair
         let signing_key = ed25519_dalek::SigningKey::from_bytes(&rand::random());
@@ -1964,7 +2167,7 @@ mod tests {
     fn test_verify_client_assertion_rsa_roundtrip() {
         use rsa::pkcs1v15::SigningKey as RsaSigningKey;
         use rsa::signature::{SignatureEncoding, Signer as RsaSigner};
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
 
         // 1. Generate a client RSA key pair
         let mut rng = rand::rng();
@@ -2021,7 +2224,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_assertion_rejects_expired() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let jwks = serde_json::json!({"keys": []});
 
         // Craft a token with a past exp — we only care about claims validation here,
@@ -2051,7 +2254,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_assertion_rejects_wrong_aud() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let jwks = serde_json::json!({"keys": []});
 
         let header = serde_json::json!({"alg":"EdDSA","typ":"JWT","kid":"x"});
@@ -2079,7 +2282,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_assertion_rejects_wrong_iss() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let jwks = serde_json::json!({"keys": []});
 
         let header = serde_json::json!({"alg":"EdDSA","typ":"JWT","kid":"x"});
@@ -2237,7 +2440,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_hs256_roundtrip() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "shared-client-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2262,7 +2465,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_hs384_roundtrip() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "shared-client-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2283,7 +2486,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_hs512_roundtrip() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "shared-client-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2304,7 +2507,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_rejects_wrong_secret() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "correct-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2327,7 +2530,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_rejects_expired() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "shared-client-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2349,7 +2552,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_rejects_wrong_aud() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "shared-client-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2371,7 +2574,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_rejects_wrong_iss() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "shared-client-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2393,7 +2596,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_rejects_non_hmac_alg() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "shared-client-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2421,7 +2624,7 @@ mod tests {
 
     #[test]
     fn test_verify_client_secret_jwt_rejects_future_iat() {
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let secret = "shared-client-secret";
         let expected_iss = "client-abc";
         let expected_aud = "https://issuer.example.com/oidc/token";
@@ -2439,5 +2642,53 @@ mod tests {
         let result = verify_client_secret_jwt(&token, secret, expected_aud, expected_iss, now);
         assert!(result.is_err());
         assert!(format!("{}", result.unwrap_err()).contains("future"));
+    }
+
+    #[tokio::test]
+    async fn mldsa65_opt_in_access_token_sign_verify_and_akp_jwks() {
+        let realm_keys = crate::tokens::keygen::generate_realm_keys(uuid::Uuid::new_v4()).unwrap();
+        let mldsa_pem = realm_keys.ml_dsa_65_private_pem.as_deref().unwrap();
+        let service = test_token_service()
+            .with_mldsa65_key(mldsa_pem, "mldsa65-test-1")
+            .unwrap()
+            .with_access_token_algorithm(Algorithm::MlDsa65);
+
+        let jwks = service.jwks().unwrap();
+        assert_eq!(jwks.keys.len(), 3);
+        let jwks_json = serde_json::to_value(&jwks).unwrap();
+        let akp = jwks_json["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["kty"] == "AKP")
+            .expect("JWKS should contain AKP key for ML-DSA-65");
+        assert_eq!(akp["alg"], "ML-DSA-65");
+        assert_eq!(akp["kid"], "mldsa65-test-1");
+        assert_eq!(akp["use"], "sig");
+        assert!(!akp["pub"].as_str().unwrap().is_empty());
+
+        let token = service
+            .issue_access_token(
+                "user-pqc",
+                "client-pqc",
+                &["openid".into()],
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let parts: Vec<&str> = token.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let header: JwtHeader = serde_json::from_slice(&b64_decode(parts[0]).unwrap()).unwrap();
+        assert_eq!(header.alg, "ML-DSA-65");
+        assert_eq!(header.kid, "mldsa65-test-1");
+
+        let subject = service.verify_access_token(&token).await.unwrap();
+        assert_eq!(subject, "user-pqc");
+
+        let bad_payload = b64_encode(br#"{"sub":"attacker"}"#);
+        let tampered = format!("{}.{bad_payload}.{}", parts[0], parts[2]);
+        assert!(service.verify_access_token(&tampered).await.is_err());
     }
 }

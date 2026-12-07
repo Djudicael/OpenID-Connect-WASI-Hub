@@ -323,6 +323,8 @@ async fn proxy_base_url(state: &Arc<Mutex<WasmDevState>>) -> String {
         .and_then(|s| s.parse().ok())
     {
         port
+    } else if let Ok(runtime) = read_runtime_state() {
+        runtime.proxy_port
     } else {
         state.lock().await.proxy_port
     };
@@ -903,7 +905,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
                 );
                 user.email_verified = true;
                 user.enabled = true;
-                user.updated_at = chrono::Utc::now();
+                user.updated_at = jiff::Timestamp::now();
                 repo.update(&mut conn, &user)
                     .await
                     .map_err(|e| anyhow::anyhow!("user update: {e}"))?;
@@ -947,7 +949,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
                     attributes: serde_json::Value::Object(serde_json::Map::new()),
                     enabled: true,
                     deleted_at: None,
-                    updated_at: chrono::Utc::now(),
+                    updated_at: jiff::Timestamp::now(),
                 };
                 repo.create(&mut conn, &user)
                     .await
@@ -961,6 +963,39 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
             Err(e) => return Err(anyhow::anyhow!("user lookup: {e}")),
         }
     };
+
+    // Assign full realm-admin role to the seeded admin user (matches oidc-dev).
+    {
+        let pg_conn = wasi_pg_client::Connection::connect(&config)
+            .await
+            .context("seed: connect for admin role")?;
+        let mut conn = oidc_repository::Connection::from_pg_client(pg_conn);
+        let role_repo = oidc_repository::repositories::role_repo::RoleRepo;
+        let role = match role_repo
+            .find_by_name(&mut conn, realm_id, "realm-admin")
+            .await?
+        {
+            Some(role) => role,
+            None => {
+                let now = jiff::Timestamp::now();
+                let role = oidc_core::models::Role {
+                    id: oidc_core::utils::generate_uuid_v7(),
+                    realm_id,
+                    name: "realm-admin".into(),
+                    description: Some("Full realm administrator".into()),
+                    permissions: vec!["admin".into()],
+                    created_at: now,
+                    updated_at: now,
+                    client_id: None,
+                };
+                role_repo.create(&mut conn, &role).await?;
+                role
+            }
+        };
+        oidc_repository::repositories::user_role_repo::UserRoleRepo
+            .assign(&mut conn, user_id, role.id)
+            .await?;
+    }
 
     // 3. Clients
     info!("Step 3/5: OIDC clients...");

@@ -16,7 +16,8 @@ impl RealmSigningKeysRepo {
     ) -> Result<Option<RealmSigningKeys>, OidcError> {
         let sql = r#"
             SELECT realm_id, rsa_private_pem, rsa_kid, rsa_public_n, rsa_public_e,
-                   ed25519_private_pem, ed25519_kid, ed25519_public_x, created_at, updated_at
+                   ed25519_private_pem, ed25519_kid, ed25519_public_x, created_at, updated_at,
+                   ml_dsa_65_private_pem, ml_dsa_65_kid, ml_dsa_65_public_key
             FROM realm_signing_keys
             WHERE realm_id = $1
         "#;
@@ -36,8 +37,9 @@ impl RealmSigningKeysRepo {
         let sql = r#"
             INSERT INTO realm_signing_keys (
                 realm_id, rsa_private_pem, rsa_kid, rsa_public_n, rsa_public_e,
-                ed25519_private_pem, ed25519_kid, ed25519_public_x, created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                ed25519_private_pem, ed25519_kid, ed25519_public_x, created_at, updated_at,
+                ml_dsa_65_private_pem, ml_dsa_65_kid, ml_dsa_65_public_key
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         "#;
         conn.execute_params(
             sql,
@@ -52,6 +54,9 @@ impl RealmSigningKeysRepo {
                 &entity.ed25519_public_x,
                 &mapper::ts(entity.created_at),
                 &mapper::ts(entity.updated_at),
+                &entity.ml_dsa_65_private_pem,
+                &entity.ml_dsa_65_kid,
+                &entity.ml_dsa_65_public_key,
             ],
         )
         .await
@@ -74,8 +79,11 @@ impl RealmSigningKeysRepo {
                 ed25519_private_pem = $5,
                 ed25519_kid = $6,
                 ed25519_public_x = $7,
-                updated_at = $8
-            WHERE realm_id = $9
+                updated_at = $8,
+                ml_dsa_65_private_pem = $9,
+                ml_dsa_65_kid = $10,
+                ml_dsa_65_public_key = $11
+            WHERE realm_id = $12
         "#;
         conn.execute_params(
             sql,
@@ -88,6 +96,9 @@ impl RealmSigningKeysRepo {
                 &entity.ed25519_kid,
                 &entity.ed25519_public_x,
                 &mapper::ts(entity.updated_at),
+                &entity.ml_dsa_65_private_pem,
+                &entity.ml_dsa_65_kid,
+                &entity.ml_dsa_65_public_key,
                 &entity.realm_id,
             ],
         )
@@ -119,6 +130,9 @@ impl RealmSigningKeysRepo {
             ed25519_private_pem: mapper::string(row, 5)?,
             ed25519_kid: mapper::string(row, 6)?,
             ed25519_public_x: mapper::string(row, 7)?,
+            ml_dsa_65_private_pem: mapper::opt_string(row, 10)?,
+            ml_dsa_65_kid: mapper::opt_string(row, 11)?,
+            ml_dsa_65_public_key: mapper::opt_string(row, 12)?,
             created_at: mapper::datetime(row, 8)?,
             updated_at: mapper::datetime(row, 9)?,
         })

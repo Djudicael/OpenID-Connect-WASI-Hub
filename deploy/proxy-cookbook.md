@@ -378,6 +378,76 @@ frontend:
   - SPA fallback: everything else not matched above
 ```
 
+## Post-quantum TLS 1.3 (`X25519MLKEM768`) termination
+
+The backend WASI component negotiates hybrid post-quantum TLS 1.3 (`X25519MLKEM768`) on its outbound PostgreSQL and direct LDAP connections, while inbound HTTPS termination is handled by your reverse proxy. Enable `X25519MLKEM768` at the proxy edge so browser sign-ins, OIDC/SAML tokens, and admin API calls are also protected against harvest-now/decrypt-later attacks.
+
+### Nginx (OpenSSL 3.5+)
+
+```nginx
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name auth.example.com;
+
+    ssl_certificate     /etc/nginx/certs/auth.example.com.fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/auth.example.com.key;
+
+    ssl_protocols TLSv1.3;
+    ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
+    ssl_prefer_server_ciphers off;
+
+    # Include the proxy_set_header and location blocks from the Nginx example above.
+}
+```
+
+### Caddy (built with Go 1.24+)
+
+Go 1.24+ enables `X25519MLKEM768` by default for TLS 1.3. Pin TLS 1.3 on the site block when legacy TLS 1.2 clients are not required:
+
+```caddy
+auth.example.com {
+    tls {
+        protocols tls1.3
+    }
+    # Include the reverse_proxy blocks from the Caddy example above.
+}
+```
+
+### Traefik (v3 built with Go 1.24+)
+
+```yaml
+tls:
+  options:
+    pqc:
+      minVersion: VersionTLS13
+      curvePreferences:
+        - X25519MLKEM768
+        - CurveP256
+```
+
+Attach `tls: { options: pqc }` to each HTTPS router.
+
+### HAProxy (OpenSSL 3.5+)
+
+In the `global` section of the HAProxy TLS termination example above, prefer `X25519MLKEM768` and optionally enforce TLS 1.3:
+
+```haproxy
+global
+    ssl-default-bind-options ssl-min-ver TLSv1.3 no-tls-tickets
+    ssl-default-bind-curves X25519MLKEM768:X25519:P-256
+```
+
+### Verify edge PQC negotiation
+
+Confirm with OpenSSL 3.5+ that the public endpoint negotiates `X25519MLKEM768`:
+
+```bash
+openssl s_client -connect auth.example.com:443 -servername auth.example.com -tls1_3 -groups X25519MLKEM768 </dev/null 2>/dev/null | grep -E "Protocol|Cipher|Peer temp key|Server Temp Key|Negotiated TLS1.3 group"
+```
+
+---
+
 ## Operational note
 
 The frontend WASI does not serve files from disk at runtime. The admin HTML/CSS/JS are embedded into `oidc_admin_wasi.wasm` at build time. The reverse proxy should therefore treat the frontend WASI as a normal HTTP upstream, not as a filesystem/static-file root.

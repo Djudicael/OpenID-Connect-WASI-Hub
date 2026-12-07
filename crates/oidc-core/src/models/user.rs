@@ -37,7 +37,7 @@ mod tests {
             attributes: serde_json::Value::Object(serde_json::Map::new()),
             enabled: true,
             deleted_at: None,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 
@@ -136,9 +136,9 @@ pub struct User {
     pub enabled: bool,
     /// When the user was soft-deleted.
     #[serde(skip_serializing)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<jiff::Timestamp>,
     /// When the user record was last updated.
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: jiff::Timestamp,
 }
 
 impl std::fmt::Debug for User {

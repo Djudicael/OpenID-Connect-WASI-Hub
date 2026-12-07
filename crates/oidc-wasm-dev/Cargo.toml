@@ -45,7 +45,11 @@ axum = { workspace = true, features = ["tokio", "http1"] }
 # Port scanning
 portpicker = { workspace = true }
 
+# PQC TLS runtime verification
+rustls = { workspace = true }
+rcgen = { workspace = true }
+
 # Workspace
 oidc-core = { workspace = true }
 uuid = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }

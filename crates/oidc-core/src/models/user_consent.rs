@@ -9,6 +9,6 @@ pub struct UserConsent {
     pub realm_id: Uuid,
     pub client_id: Uuid,
     pub scopes: Vec<String>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
+    pub updated_at: jiff::Timestamp,
 }

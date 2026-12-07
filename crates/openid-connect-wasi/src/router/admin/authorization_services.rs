@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::models::{AuthorizationPermission, AuthorizationPolicy, ProtectedResource};
 use oidc_core::utils::generate_uuid_v7;
 use oidc_repository::repositories::authorization_service_repo::AuthorizationServiceRepo;
@@ -195,7 +195,7 @@ pub async fn create_resource(
         Ok(false) => return invalid("resource owner must belong to this realm"),
         Err(_) => return internal_error(),
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let item = ProtectedResource {
         id: generate_uuid_v7(),
         realm_id: server.realm_id,
@@ -353,7 +353,7 @@ pub async fn create_policy(
     {
         return conflict();
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let item = AuthorizationPolicy {
         id: generate_uuid_v7(),
         realm_id: server.realm_id,
@@ -503,7 +503,7 @@ pub async fn create_permission(
         Ok(false) => return invalid("resources and policies must belong to the resource server"),
         Err(_) => return internal_error(),
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let item = AuthorizationPermission {
         id: generate_uuid_v7(),
         realm_id: server.realm_id,

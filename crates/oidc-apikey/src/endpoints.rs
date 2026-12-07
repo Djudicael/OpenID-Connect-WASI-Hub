@@ -54,13 +54,13 @@ pub async fn list_keys(
                 "name": key.name,
                 "prefix": key.prefix,
                 "scopes": key.scopes,
-                "expires_at": key.expires_at.map(|d| d.to_rfc3339()),
-                "last_used_at": key.last_used_at.map(|d| d.to_rfc3339()),
+                "expires_at": key.expires_at.map(|d| d.to_string()),
+                "last_used_at": key.last_used_at.map(|d| d.to_string()),
                 "request_count": key.request_count,
                 "revoked": key.revoked,
-                "created_at": key.created_at.to_rfc3339(),
+                "created_at": key.created_at.to_string(),
                 "created_by": key.created_by.map(|u| u.to_string()),
-                "rotated_at": key.rotated_at.map(|d| d.to_rfc3339()),
+                "rotated_at": key.rotated_at.map(|d| d.to_string()),
             })
         })
         .collect();
@@ -113,7 +113,7 @@ pub async fn create_key(
         details: json!({"name": &api_key.name, "scopes": &api_key.scopes}),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     let _ = AuditEventRepo.create(&mut conn, &audit).await;
 
@@ -127,8 +127,8 @@ pub async fn create_key(
         "prefix": api_key.prefix,
         "scopes": api_key.scopes,
         "raw_key": raw_key,
-        "expires_at": api_key.expires_at.map(|d| d.to_rfc3339()),
-        "created_at": api_key.created_at.to_rfc3339(),
+        "expires_at": api_key.expires_at.map(|d| d.to_string()),
+        "created_at": api_key.created_at.to_string(),
     })))
 }
 
@@ -169,7 +169,7 @@ pub async fn revoke_key(
         details: json!({}),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     let _ = AuditEventRepo.create(&mut conn, &audit).await;
 
@@ -216,7 +216,7 @@ pub async fn rotate_key(
         details: json!({"previous_id": id.to_string()}),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     let _ = AuditEventRepo.create(&mut conn, &audit).await;
 

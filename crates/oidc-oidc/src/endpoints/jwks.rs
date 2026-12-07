@@ -43,12 +43,14 @@ pub async fn realm_jwks_handler(
         Err(e) => return Err(oidc_core::OidcError::Internal(e.to_string())),
     };
 
-    let jwks = crate::tokens::JwtTokenService::jwks_from_public_keys(
+    let jwks = crate::tokens::JwtTokenService::jwks_from_public_keys_with_mldsa65(
         &keys.rsa_kid,
         &keys.rsa_public_n,
         &keys.rsa_public_e,
         &keys.ed25519_kid,
         &keys.ed25519_public_x,
+        keys.ml_dsa_65_kid.as_deref(),
+        keys.ml_dsa_65_public_key.as_deref(),
     );
 
     Ok(Json(serde_json::to_value(jwks).map_err(|e| {

@@ -13,8 +13,8 @@ pub struct AuditEventFilter<'a> {
     pub event_type: Option<&'a str>,
     pub actor_id: Option<&'a Uuid>,
     pub realm_id: Option<Uuid>,
-    pub from: Option<chrono::DateTime<chrono::Utc>>,
-    pub to: Option<chrono::DateTime<chrono::Utc>>,
+    pub from: Option<jiff::Timestamp>,
+    pub to: Option<jiff::Timestamp>,
 }
 
 impl AuditEventRepo {
@@ -45,8 +45,8 @@ impl AuditEventRepo {
         limit: i64,
         offset: i64,
         event_type: Option<&str>,
-        from: Option<chrono::DateTime<chrono::Utc>>,
-        to: Option<chrono::DateTime<chrono::Utc>>,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
     ) -> Result<Vec<AuditEvent>, OidcError> {
         let mut where_clauses = vec!["realm_id = $1".to_string()];
         let mut param_idx = 2usize;
@@ -230,8 +230,8 @@ impl AuditEventRepo {
         realm_id: Option<Uuid>,
         event_type: Option<&str>,
         actor_id: Option<&Uuid>,
-        from: Option<chrono::DateTime<chrono::Utc>>,
-        to: Option<chrono::DateTime<chrono::Utc>>,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
     ) -> Result<i64, OidcError> {
         let mut where_clauses: Vec<String> = Vec::new();
         let mut param_idx = 1usize;

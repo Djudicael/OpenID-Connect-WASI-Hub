@@ -29,11 +29,11 @@ pub struct SocialLoginState {
     /// Requested local scopes to attach to the resulting authorization code.
     pub requested_scopes: Vec<String>,
     /// When this state expires.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
     /// Whether this state has already been consumed.
     pub used: bool,
     /// When this state was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }
 
 #[cfg(test)]
@@ -53,9 +53,9 @@ mod tests {
             nonce: Some("nonce-123".into()),
             code_challenge: "challenge-123".into(),
             requested_scopes: vec!["openid".into(), "profile".into()],
-            expires_at: chrono::Utc::now(),
+            expires_at: jiff::Timestamp::now(),
             used: false,
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
         };
 
         let json = serde_json::to_string(&state).expect("serialization should succeed");

@@ -18,7 +18,7 @@ argon2 = { workspace = true }
 password-hash = { workspace = true }
 getrandom = { workspace = true }
 base64 = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 async-trait = { workspace = true }
 wasi-pg-client = { workspace = true }
 

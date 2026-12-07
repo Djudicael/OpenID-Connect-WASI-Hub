@@ -200,6 +200,15 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
                 return internal_error();
             }
         };
+    if let Some(pem) = keys.ml_dsa_65_private_pem.as_deref() {
+        keys.ml_dsa_65_private_pem = match state.encrypt_sensitive_value(pem.as_bytes()) {
+            Ok(value) => Some(value),
+            Err(e) => {
+                tracing::error!("encrypt realm ML-DSA-65 private key error: {e}");
+                return internal_error();
+            }
+        };
+    }
     if let Err(e) = RealmSigningKeysRepo.create(&mut conn, &keys).await {
         tracing::error!("store realm keys error: {e}");
         return internal_error();
@@ -221,7 +230,7 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
         details: json!({"name": realm.name}),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
         tracing::warn!("create realm audit event error: {e}");
@@ -500,7 +509,7 @@ pub async fn update_password_policy(
                 details: json!({}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -757,7 +766,7 @@ pub async fn create_identity_provider(
                 details: json!({"alias": idp.alias}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -963,7 +972,7 @@ pub async fn update_identity_provider(
                 details: json!({"alias": idp.alias}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1014,7 +1023,7 @@ pub async fn delete_identity_provider(
                 details: json!({"alias": idp.alias}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");

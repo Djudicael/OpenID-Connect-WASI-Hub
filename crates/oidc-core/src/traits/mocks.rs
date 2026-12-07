@@ -98,7 +98,7 @@ impl InMemoryUserRepo {
             .write()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         if let Some(u) = users.get_mut(&id) {
-            u.deleted_at = Some(chrono::Utc::now());
+            u.deleted_at = Some(jiff::Timestamp::now());
         }
         Ok(())
     }
@@ -174,7 +174,7 @@ impl InMemoryRealmRepo {
             .write()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         if let Some(r) = realms.get_mut(&id) {
-            r.deleted_at = Some(chrono::Utc::now());
+            r.deleted_at = Some(jiff::Timestamp::now());
         }
         Ok(())
     }
@@ -250,7 +250,7 @@ impl InMemoryClientRepo {
             .write()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         if let Some(c) = clients.get_mut(&id) {
-            c.deleted_at = Some(chrono::Utc::now());
+            c.deleted_at = Some(jiff::Timestamp::now());
         }
         Ok(())
     }
@@ -292,7 +292,7 @@ impl InMemorySessionRepo {
             .read()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         for s in sessions.values() {
-            if s.access_token_hash == hash && !s.revoked && s.expires_at > chrono::Utc::now() {
+            if s.access_token_hash == hash && !s.revoked && s.expires_at > jiff::Timestamp::now() {
                 return Ok(Some(s.clone()));
             }
         }
@@ -345,7 +345,7 @@ impl InMemorySessionRepo {
             .write()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         if let Some(s) = sessions.get_mut(&id) {
-            s.rotated_at = Some(chrono::Utc::now());
+            s.rotated_at = Some(jiff::Timestamp::now());
         }
         Ok(())
     }
@@ -357,7 +357,7 @@ impl InMemorySessionRepo {
             .write()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         if let Some(s) = sessions.get_mut(&id) {
-            s.reused_at = Some(chrono::Utc::now());
+            s.reused_at = Some(jiff::Timestamp::now());
         }
         Ok(())
     }
@@ -481,7 +481,7 @@ impl InMemoryApiKeyRepo {
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         if let Some(k) = keys.get_mut(&id) {
             k.request_count += 1;
-            k.last_used_at = Some(chrono::Utc::now());
+            k.last_used_at = Some(jiff::Timestamp::now());
         }
         Ok(())
     }
@@ -493,7 +493,7 @@ impl InMemoryApiKeyRepo {
             .write()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         if let Some(k) = keys.get_mut(&id) {
-            k.rotated_at = Some(chrono::Utc::now());
+            k.rotated_at = Some(jiff::Timestamp::now());
         }
         Ok(())
     }
@@ -523,7 +523,7 @@ impl InMemoryAuthCodeRepo {
             .read()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
         for ac in codes.values() {
-            if ac.code == code && !ac.used && ac.expires_at > chrono::Utc::now() {
+            if ac.code == code && !ac.used && ac.expires_at > jiff::Timestamp::now() {
                 return Ok(Some(ac.clone()));
             }
         }
@@ -646,8 +646,8 @@ impl InMemoryAuditEventRepo {
         limit: i64,
         offset: i64,
         event_type: Option<&str>,
-        from: Option<chrono::DateTime<chrono::Utc>>,
-        to: Option<chrono::DateTime<chrono::Utc>>,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
     ) -> Result<Vec<AuditEvent>, OidcError> {
         let events = self
             .events
@@ -696,7 +696,7 @@ impl InMemoryAuditEventRepo {
             .events
             .read()
             .map_err(|e| OidcError::Internal(e.to_string()))?;
-        let cutoff = chrono::Utc::now() - chrono::Duration::minutes(5);
+        let cutoff = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(5);
         let count = events
             .iter()
             .filter(|e| {
@@ -716,8 +716,8 @@ impl InMemoryAuditEventRepo {
         offset: i64,
         event_type: Option<&str>,
         actor_id: Option<&Uuid>,
-        from: Option<chrono::DateTime<chrono::Utc>>,
-        to: Option<chrono::DateTime<chrono::Utc>>,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
     ) -> Result<Vec<AuditEvent>, OidcError> {
         let events = self
             .events
@@ -748,8 +748,8 @@ impl InMemoryAuditEventRepo {
         realm_id: Option<Uuid>,
         event_type: Option<&str>,
         actor_id: Option<&Uuid>,
-        from: Option<chrono::DateTime<chrono::Utc>>,
-        to: Option<chrono::DateTime<chrono::Utc>>,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
     ) -> Result<i64, OidcError> {
         let events = self
             .events
@@ -812,8 +812,8 @@ impl TokenService for MockTokenService {
             sub: subject.to_string(),
             aud: serde_json::Value::Array(vec![serde_json::Value::String(audience.to_string())]),
             iss: self.issuer.clone(),
-            exp: chrono::Utc::now().timestamp() + 3600,
-            iat: chrono::Utc::now().timestamp(),
+            exp: jiff::Timestamp::now().as_second() + 3600,
+            iat: jiff::Timestamp::now().as_second(),
             scope: scopes.join(" "),
             cnf,
             authorization_details: _authorization_details.cloned(),
@@ -929,7 +929,7 @@ mod tests {
             attributes: serde_json::Value::Object(serde_json::Map::new()),
             enabled: true,
             deleted_at: None,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 
@@ -995,11 +995,13 @@ mod tests {
             id_token_jti: Some("jti_789".into()),
             scope: vec!["openid".into(), "profile".into()],
             revoked: false,
-            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-            refresh_expires_at: Some(chrono::Utc::now() + chrono::Duration::days(30)),
+            expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            refresh_expires_at: Some(
+                jiff::Timestamp::now() + jiff::SignedDuration::from_hours((30) * 24),
+            ),
             offline_session: false,
             offline_max_expires_at: None,
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
             last_used_at: None,
             token_family_id: Some(Uuid::now_v7()),
             previous_session_id: None,
@@ -1025,7 +1027,7 @@ mod tests {
             request_count: 0,
             expires_at: None,
             last_used_at: None,
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
             created_by: None,
             rotated_at: None,
         }
@@ -1049,7 +1051,7 @@ mod tests {
             response_type: ResponseType::CODE,
             acr_values: vec![],
             claims_locales: vec![],
-            expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+            expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),
             response_mode: None,
             authorization_details: None,
             resource: vec![],
@@ -1067,8 +1069,8 @@ mod tests {
             public_key_pem: "-----BEGIN PUBLIC KEY-----\nMIIBIj...".into(),
             private_key_pem_encrypted: Some("ENCRYPTED...".into()),
             active: true,
-            created_at: chrono::Utc::now(),
-            expires_at: Some(chrono::Utc::now() + chrono::Duration::days(365)),
+            created_at: jiff::Timestamp::now(),
+            expires_at: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours((365) * 24)),
             retired_at: None,
         }
     }
@@ -1085,7 +1087,7 @@ mod tests {
             details: serde_json::json!({"ip": "127.0.0.1"}),
             ip_address: Some("127.0.0.1".parse::<IpAddr>().unwrap()),
             user_agent: Some("test-agent".into()),
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
         }
     }
 
@@ -1483,7 +1485,7 @@ mod tests {
             details: serde_json::json!({"email": email}),
             ip_address: None,
             user_agent: None,
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
         };
         repo.create(&failure_event).await.unwrap();
 

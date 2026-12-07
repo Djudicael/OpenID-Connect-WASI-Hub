@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::models::{Client, ClientType, Realm, Role, User};
 use oidc_repository::repositories::{
     client_repo::ClientRepo, realm_repo::RealmRepo, role_composite_repo::RoleCompositeRepo,
@@ -16,8 +16,8 @@ fn role(realm_id: Uuid, client_id: Option<Uuid>, name: &str, permissions: &[&str
         name: name.into(),
         description: None,
         permissions: permissions.iter().map(|value| (*value).into()).collect(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     }
 }
 
@@ -98,7 +98,7 @@ async fn client_and_nested_composite_roles_expand_effectively() {
         attributes: serde_json::json!({}),
         enabled: true,
         deleted_at: None,
-        updated_at: Utc::now(),
+        updated_at: Timestamp::now(),
     };
     UserRepo.create(&mut conn, &user).await.unwrap();
 

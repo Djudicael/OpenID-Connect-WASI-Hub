@@ -11,17 +11,20 @@ serde_json = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 async-trait = { workspace = true }
 argon2 = { workspace = true }
 password-hash = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
+hmac = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
 getrandom = { workspace = true }
 url = { workspace = true }
 rsa = { workspace = true }
+ml-kem = { workspace = true }
+pkcs8 = { workspace = true }
 subtle = { workspace = true }
 aes-gcm = { workspace = true }
 

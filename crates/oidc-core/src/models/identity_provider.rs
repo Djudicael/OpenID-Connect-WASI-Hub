@@ -43,7 +43,7 @@ pub struct IdentityProvider {
     /// Whether to link existing users by email.
     pub link_users_by_email: bool,
     /// When the provider was soft-deleted.
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<jiff::Timestamp>,
 }
 
 /// The type of upstream identity provider.

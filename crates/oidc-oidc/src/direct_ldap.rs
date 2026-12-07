@@ -43,6 +43,9 @@ struct DirectLdapConfig {
     result_limit: usize,
     page_size: usize,
     ca_certificate_pem: Option<String>,
+    /// When `true`, restrict LDAPS/StartTLS to TLS 1.3 only so hybrid
+    /// post-quantum key exchange (`X25519MLKEM768`) cannot downgrade to TLS 1.2.
+    tls_1_3_only: bool,
 }
 
 impl Default for DirectLdapConfig {
@@ -65,6 +68,7 @@ impl Default for DirectLdapConfig {
             result_limit: DEFAULT_RESULT_LIMIT,
             page_size: 500,
             ca_certificate_pem: None,
+            tls_1_3_only: false,
         }
     }
 }
@@ -723,11 +727,9 @@ async fn connect_transport(
     }
 }
 
-async fn tls_transport(
-    plain: ClientTransport,
-    host: &str,
+fn build_tls_client_config(
     config: &DirectLdapConfig,
-) -> Result<TlsTransport<ClientTransport>, OidcError> {
+) -> Result<Arc<rustls::ClientConfig>, OidcError> {
     use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore::empty();
     if let Some(pem) = &config.ca_certificate_pem {
@@ -748,12 +750,26 @@ async fn tls_transport(
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     }
     let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let versions: &[&rustls::SupportedProtocolVersion] = if config.tls_1_3_only {
+        &[&rustls::version::TLS13]
+    } else {
+        &[&rustls::version::TLS13, &rustls::version::TLS12]
+    };
     let tls = rustls::ClientConfig::builder_with_provider(crypto)
-        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .with_protocol_versions(versions)
         .map_err(|error| OidcError::Internal(format!("TLS configuration failed: {error}")))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    TlsTransport::handshake(plain, Arc::new(tls), host)
+    Ok(Arc::new(tls))
+}
+
+async fn tls_transport(
+    plain: ClientTransport,
+    host: &str,
+    config: &DirectLdapConfig,
+) -> Result<TlsTransport<ClientTransport>, OidcError> {
+    let tls = build_tls_client_config(config)?;
+    TlsTransport::handshake(plain, tls, host)
         .await
         .map_err(transport_error)
 }
@@ -1151,8 +1167,8 @@ mod tests {
             last_sync_at: None,
             last_sync_status: None,
             last_sync_error: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 
@@ -1303,5 +1319,107 @@ mod tests {
                 .unwrap()
         );
         server.await.unwrap();
+    }
+
+    fn drive_in_memory_handshake(
+        client: &mut rustls::ClientConnection,
+        server: &mut rustls::ServerConnection,
+    ) -> Result<(), rustls::Error> {
+        let mut c2s = Vec::new();
+        let mut s2c = Vec::new();
+        for _ in 0..16 {
+            if !client.is_handshaking() && !server.is_handshaking() {
+                return Ok(());
+            }
+            c2s.clear();
+            let _ = client.write_tls(&mut c2s);
+            if !c2s.is_empty() {
+                let mut slice = c2s.as_slice();
+                let _ = server.read_tls(&mut slice);
+                server.process_new_packets()?;
+            }
+            s2c.clear();
+            let _ = server.write_tls(&mut s2c);
+            if !s2c.is_empty() {
+                let mut slice = s2c.as_slice();
+                let _ = client.read_tls(&mut slice);
+                client.process_new_packets()?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_ldap_tls_handshake_negotiates_x25519mlkem768() {
+        let cert = rcgen::generate_simple_self_signed(vec!["ldap.example.test".into()]).unwrap();
+        let cert_pem = cert.cert.pem();
+        let cert_der = cert.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server_cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der], key_der)
+                .unwrap(),
+        );
+
+        let ldap_cfg = DirectLdapConfig {
+            base_dn: "dc=example,dc=com".into(),
+            ca_certificate_pem: Some(cert_pem),
+            tls_1_3_only: true,
+            ..Default::default()
+        };
+        let client_cfg = build_tls_client_config(&ldap_cfg).unwrap();
+        let server_name = rustls::pki_types::ServerName::try_from("ldap.example.test").unwrap();
+        let mut client = rustls::ClientConnection::new(client_cfg, server_name).unwrap();
+        let mut server = rustls::ServerConnection::new(server_cfg).unwrap();
+
+        drive_in_memory_handshake(&mut client, &mut server).unwrap();
+        assert_eq!(
+            client.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+        assert_eq!(
+            client
+                .negotiated_key_exchange_group()
+                .map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+    }
+
+    #[test]
+    fn direct_ldap_tls_1_3_only_rejects_tls_1_2_server() {
+        let cert = rcgen::generate_simple_self_signed(vec!["ldap.example.test".into()]).unwrap();
+        let cert_pem = cert.cert.pem();
+        let cert_der = cert.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server_cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der], key_der)
+                .unwrap(),
+        );
+
+        let ldap_cfg = DirectLdapConfig {
+            base_dn: "dc=example,dc=com".into(),
+            ca_certificate_pem: Some(cert_pem),
+            tls_1_3_only: true,
+            ..Default::default()
+        };
+        let client_cfg = build_tls_client_config(&ldap_cfg).unwrap();
+        let server_name = rustls::pki_types::ServerName::try_from("ldap.example.test").unwrap();
+        let mut client = rustls::ClientConnection::new(client_cfg, server_name).unwrap();
+        let mut server = rustls::ServerConnection::new(server_cfg).unwrap();
+
+        assert!(drive_in_memory_handshake(&mut client, &mut server).is_err());
     }
 }

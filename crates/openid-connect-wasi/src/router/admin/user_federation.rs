@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::models::{UserFederationProvider, UserFederationType};
 use oidc_core::utils::generate_uuid_v7;
 use oidc_repository::repositories::user_federation_repo::UserFederationRepo;
@@ -157,7 +157,7 @@ pub async fn create(
         None if direct => return invalid("bind_password is required when bind_dn is configured"),
         None => return invalid("gateway_secret is required for gateway connections"),
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     let provider = UserFederationProvider {
         id: generate_uuid_v7(),
         realm_id: request.realm_id,

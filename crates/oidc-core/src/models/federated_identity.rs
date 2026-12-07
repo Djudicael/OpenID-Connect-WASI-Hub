@@ -21,9 +21,9 @@ pub struct FederatedIdentity {
     /// The upstream email (optional).
     pub upstream_email: Option<String>,
     /// When this federated identity was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
     /// When this federated identity was last used.
-    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_used_at: Option<jiff::Timestamp>,
 }
 
 #[cfg(test)]
@@ -40,7 +40,7 @@ mod tests {
             upstream_subject: "1234567890".into(),
             upstream_username: Some("johndoe".into()),
             upstream_email: Some("john@example.com".into()),
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
             last_used_at: None,
         };
         assert!(!fi.upstream_subject.is_empty());
@@ -58,8 +58,8 @@ mod tests {
             upstream_subject: "sub-123".into(),
             upstream_username: None,
             upstream_email: Some("jane@example.com".into()),
-            created_at: chrono::Utc::now(),
-            last_used_at: Some(chrono::Utc::now()),
+            created_at: jiff::Timestamp::now(),
+            last_used_at: Some(jiff::Timestamp::now()),
         };
         let json = serde_json::to_string(&fi).unwrap();
         let parsed: FederatedIdentity = serde_json::from_str(&json).unwrap();

@@ -1030,7 +1030,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
                 );
                 user.email_verified = true;
                 user.enabled = true;
-                user.updated_at = chrono::Utc::now();
+                user.updated_at = jiff::Timestamp::now();
                 repo.update(&mut conn, &user)
                     .await
                     .map_err(|e| anyhow::anyhow!("user update: {e}"))?;
@@ -1074,7 +1074,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
                     attributes: serde_json::Value::Object(serde_json::Map::new()),
                     enabled: true,
                     deleted_at: None,
-                    updated_at: chrono::Utc::now(),
+                    updated_at: jiff::Timestamp::now(),
                 };
                 repo.create(&mut conn, &user)
                     .await
@@ -1104,7 +1104,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
         {
             Some(role) => role,
             None => {
-                let now = chrono::Utc::now();
+                let now = jiff::Timestamp::now();
                 let role = oidc_core::models::Role {
                     id: oidc_core::utils::generate_uuid_v7(),
                     realm_id,

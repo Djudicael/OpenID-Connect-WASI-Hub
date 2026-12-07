@@ -33,7 +33,7 @@ pub struct Client {
     pub enabled: bool,
     /// When the client was soft-deleted.
     #[serde(skip_serializing)]
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<jiff::Timestamp>,
     /// Token endpoint authentication method.
     pub token_endpoint_auth_method: String,
     /// URL for the client's JSON Web Key Set.

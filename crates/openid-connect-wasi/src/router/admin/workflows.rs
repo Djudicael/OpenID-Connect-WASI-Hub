@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::{
     OidcError,
     models::{Workflow, WorkflowCondition, WorkflowSchedule, WorkflowStep},
@@ -100,7 +100,7 @@ pub async fn create(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let value = Workflow {
         id: generate_uuid_v7(),
         realm_id: realm,
@@ -176,7 +176,7 @@ pub async fn update(
         schedule: req.schedule,
         last_scheduled_at: old.last_scheduled_at,
         created_at: old.created_at,
-        updated_at: Utc::now(),
+        updated_at: Timestamp::now(),
     };
     if let Err(e) = value.validate() {
         return oidc_error(e);

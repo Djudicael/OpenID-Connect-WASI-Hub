@@ -31,25 +31,25 @@ pub struct Session {
     /// Whether the session has been revoked.
     pub revoked: bool,
     /// When the access token expires.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
     /// When the refresh token expires.
-    pub refresh_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub refresh_expires_at: Option<jiff::Timestamp>,
     /// Whether this token family was issued for the `offline_access` scope.
     pub offline_session: bool,
     /// Absolute expiry shared by every token in an offline token family.
-    pub offline_max_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub offline_max_expires_at: Option<jiff::Timestamp>,
     /// When the session was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
     /// When the session was last used.
-    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_used_at: Option<jiff::Timestamp>,
     /// Token family ID for refresh token rotation.
     pub token_family_id: Option<Uuid>,
     /// Previous session ID in the rotation chain.
     pub previous_session_id: Option<Uuid>,
     /// When this session was created by rotation.
-    pub rotated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub rotated_at: Option<jiff::Timestamp>,
     /// When a rotated token was reused (theft detection).
-    pub reused_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub reused_at: Option<jiff::Timestamp>,
     /// Whether the entire token family has been revoked.
     pub family_revoked: bool,
     /// RFC 9396 RAR authorization_details granted during authorization.
