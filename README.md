@@ -1,6 +1,6 @@
 # OpenID Connect WASI Hub
 
-A multi-tenant OpenID Connect / OAuth2 identity provider built in Rust with asynchronous **WASI 0.3** HTTP and PostgreSQL on the stable `wasm32-wasip2` compiler target.
+A multi-tenant OpenID Connect / OAuth2 identity provider built in Rust on the stable **WASI 0.3 (`wasm32-wasip3`)** target with asynchronous HTTP, PostgreSQL, and post-quantum cryptography.
 
 ## Features
 
@@ -78,14 +78,15 @@ cp .env.template .env
 
 ### Prerequisites
 
-- Rust 1.96 with `wasm32-wasip2` target
+- Rust 1.100+ (pinned to `1.100.1`) with `wasm32-wasip3` target
+- WASI SDK 34 (C sysroot for `aws-lc-sys` post-quantum TLS on `wasm32-wasip3`, with `CC_wasm32_wasip3` and `CFLAGS_wasm32_wasip3`)
 - Podman (for PostgreSQL container)
-- Wasmtime 48.0.1 or a compatible P3 runtime (validated with `wasip3 0.8`)
+- Wasmtime 48.0.1 or a compatible P3 runtime (validated with `wasip3 0.11` / `wasi-0.3.2`)
 - Node.js 20+ (for frontend dev server)
 
 ```bash
 # Add WASM target
-rustup target add wasm32-wasip2
+rustup target add wasm32-wasip3
 
 # Install wasmtime
 curl https://wasmtime.dev/install.sh -sSf | bash
@@ -124,7 +125,7 @@ cargo run -p oidc-wasm-dev -- smoke
 cargo build --release -p openid-connect-wasi
 
 # WASM component
-cargo build --release -p openid-connect-wasi --target wasm32-wasip2
+cargo build --release -p openid-connect-wasi --target wasm32-wasip3
 ```
 
 ## Project Structure
@@ -142,7 +143,6 @@ cargo build --release -p openid-connect-wasi --target wasm32-wasip2
 | `crates/oidc-wasm-dev/` | WASM dev orchestrator (DB + frontend WASI + backend WASI + proxy). |
 | `front/admin/` | Management UI. Native Web Components + `lit-html`. Built with `esbuild`. |
 | `tests/integration/` | Integration tests against real PostgreSQL + HTTP server. |
-| `patches/` | Locally maintained cryptographic dependency fixes and their upstream tests. |
 
 ## Environment Variables
 
@@ -280,10 +280,11 @@ Suggested production approach:
 
 ## Testing
 
-The workspace uses `wasi-pg-client 0.2.1` and `wasip3 0.8`. HTTP handlers,
-outbound HTTP, PostgreSQL sockets, and operation deadlines share the P3 async
-executor. `wstd` and `wstd-axum` are no longer dependencies. The compiler target
-remains `wasm32-wasip2`; Rust's standard library still imports P2 interfaces.
+The workspace uses `wasi-pg-client 0.3.0` and `wasip3 0.11` (`wasi-0.3.2`) on
+Rust's stable `wasm32-wasip3` target. HTTP handlers, outbound HTTP, PostgreSQL
+sockets, and operation deadlines share the native WASI 0.3 async executor, and
+TLS uses `rustls` (`prefer-post-quantum` + `aws-lc-rs`, preferring
+`X25519MLKEM768` with `ring` banned). `wstd` and `wstd-axum` are not used.
 Run both production components with Wasmtime 48.0.1 or a runtime compatible with
 the same P3 ABI and with the capabilities shown below.
 
@@ -298,11 +299,11 @@ cargo test --locked --workspace --exclude integration-tests
 cargo test --locked -p integration-tests -- --test-threads=1
 
 # WASM build check
-cargo build --locked -p openid-connect-wasi --target wasm32-wasip2 --release
+cargo build --locked -p openid-connect-wasi --target wasm32-wasip3 --release
 ```
 
 CI runs formatting, native and WASI strict Clippy checks, unit tests, release
-WASM builds, patched dependency tests, and P3 runtime probes against a PostgreSQL service.
+`wasm32-wasip3` builds (with WASI SDK 34), post-quantum TLS checks, and P3 runtime probes against a PostgreSQL service.
 `Cargo.lock` is versioned and CI uses `--locked` to validate the same dependency
 versions as local development. CI limits test execution to four threads to bound
 CPU and memory use on shared runners.
@@ -330,15 +331,15 @@ OpenSSL must be on `PATH`; Podman is needed only when starting a database. The
 command saves component logs under `target/wasi-runtime-*.log`. Browser E2E tests
 require a running development stack and remain separate from these protocol checks.
 
-Dependency policy can be checked with
-`cargo deny --locked check advisories bans licenses sources`. Local patches for
-`passkey-auth 0.1.3` and `saml 0.0.1-alpha.2` upgrade their ECDSA dependencies to
-use the corrected `crypto-bigint 0.7.10`, resolving
-[`RUSTSEC-2026-0387`](https://rustsec.org/advisories/RUSTSEC-2026-0387.html).
-See [patch maintenance and validation](patches/README.md) for provenance,
-compatibility checks, and conditions for removing these patches.
-For release checks and the existing RSA advisory exception, follow
-[dependency security checks](docs/dependency-security.md).
+Dependency policy and post-quantum posture can be checked with
+`cargo deny --locked check advisories bans licenses sources`. Upstream
+`passkey-auth 0.3.2` (with `pqc` / ML-DSA), `saml 0.1.0-alpha.5`, and
+`rsa 0.10.0` resolve a single `crypto-bigint 0.7.12` (fixing
+[`RUSTSEC-2026-0387`](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+and [`RUSTSEC-2023-0071`](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
+without local patches), and `ring` is banned in `deny.toml`.
+For release checks, PQC verification commands, and tracked advisory exceptions,
+follow [dependency security checks](docs/dependency-security.md).
 
 ### Browser E2E via the dev orchestrators
 
@@ -448,7 +449,7 @@ wasmtime serve \
   --env OIDC_SIGNING_KEY="$OIDC_SIGNING_KEY" \
   --env OIDC_ED25519_KEY="$OIDC_ED25519_KEY" \
   --env OIDC_ENCRYPTION_KEY="<64-hex-chars>" \
-  target/wasm32-wasip2/release/openid_connect_wasi.wasm
+  target/wasm32-wasip3/release/openid_connect_wasi.wasm
 ```
 
 ### Per-Realm Signing Keys (Recommended for Multi-Tenant)

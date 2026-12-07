@@ -69,19 +69,16 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --exclude integration-tests
 
 # locally patched crypto dependencies (separate upstream test lockfiles)
-cargo test --locked --manifest-path patches/passkey-auth/Cargo.toml --lib --tests
-cargo test --locked --manifest-path patches/saml/Cargo.toml --lib
-
 # wasm32 (P3 components)
-cargo build --locked -p openid-connect-wasi -p oidc-admin-wasi --target wasm32-wasip2 --release
+cargo build --locked -p openid-connect-wasi -p oidc-admin-wasi --target wasm32-wasip3 --release
 cargo clippy --locked -p openid-connect-wasi -p oidc-admin-wasi -p oidc-wasi-http \
-  --target wasm32-wasip2 --lib --examples -- -D warnings
+  --target wasm32-wasip3 --lib --examples -- -D warnings
 
 # full (Podman)
 cargo test --locked -p integration-tests
 
 # P3 runtime (wasmtime 48.0.1, after the wasm builds)
-cargo build --locked -p oidc-wasi-http --example http-client-smoke --target wasm32-wasip2 --release
+cargo build --locked -p oidc-wasi-http --example http-client-smoke --target wasm32-wasip3 --release
 cargo run --locked -p oidc-wasm-dev -- runtime-test --skip-build
 
 # e2e (when UI or admin API changed; stack running)

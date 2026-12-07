@@ -25,14 +25,14 @@ All `wasi-*` skills describe this repository: components export the **WASI 0.3 (
 
 ## Project Context
 
-This is the **OpenID Connect WASI Hub** — an identity provider built in Rust with WASI 0.3 asynchronous HTTP and sockets on the stable `wasm32-wasip2` compiler target.
+This is the **OpenID Connect WASI Hub** — an identity provider built in Rust on the stable WASI 0.3 (`wasm32-wasip3`) target with asynchronous HTTP, sockets, and post-quantum TLS.
 
 ### Build System
-- **Primary target**: `wasm32-wasip2` (P2 std with P3 async HTTP and sockets)
+- **Primary target**: `wasm32-wasip3` (native WASI 0.3 std, async HTTP, and sockets; requires WASI SDK 34 for `aws-lc-sys`)
 - **Dev target**: native (`x86_64` or `aarch64`), only for development and tests
 - **Build command (native)**: `cargo build --release`
-- **Build command (WASI)**: `cargo build -p openid-connect-wasi --target wasm32-wasip2 --release`
-- **Run (WASI)**: `wasmtime serve -W component-model-async=y -S p3=y -S cli=y -S inherit-network=y -S inherit-env=y -S tcp=y -S allow-ip-name-lookup=y target/wasm32-wasip2/release/openid_connect_wasi.wasm` (Wasmtime 48.0.1 or compatible P3 ABI)
+- **Build command (WASI)**: `cargo build -p openid-connect-wasi --target wasm32-wasip3 --release`
+- **Run (WASI)**: `wasmtime serve -W component-model-async=y -S p3=y -S cli=y -S inherit-network=y -S inherit-env=y -S tcp=y -S allow-ip-name-lookup=y target/wasm32-wasip3/release/openid_connect_wasi.wasm` (Wasmtime 48.0.1 or compatible P3 ABI)
 
 ### Workspace Layout
 - `crates/oidc-core/` — Pure domain logic. No I/O. No framework deps.
@@ -50,7 +50,7 @@ This is the **OpenID Connect WASI Hub** — an identity provider built in Rust w
 ### Key Constraints
 - **WASI**: No filesystem access, no process spawning, no background threads.
 - **Database**: PostgreSQL only. All queries parameterized (`$1`, `$2`). No `sqlx`, `diesel`, or `tokio-postgres`.
-- **Crypto**: Pure Rust only (`argon2`, `rustls`, `getrandom` with `wasi` feature).
+- **Crypto**: Post-quantum TLS via `rustls` (`prefer-post-quantum` + `aws-lc-rs`, no `ring`), `passkey-auth` with `pqc` (`ml-dsa`), `argon2`, `rsa`, `ed25519-dalek`, `getrandom`.
 - **Frontend**: No React/Vue/Angular/Svelte or `LitElement`. Only native `HTMLElement` + `lit-html`.
 - **Dependencies**: Keep Rust dependency versions centralised in `[workspace.dependencies]`.
 - Preserve unrelated changes, and never replace a lockfile without updating its matching manifest.
@@ -58,7 +58,7 @@ This is the **OpenID Connect WASI Hub** — an identity provider built in Rust w
 ### Testing
 - Run build, test, format, lint, and dependency commands in **WSL**, not Windows PowerShell. Load `~/.nvm/nvm.sh` before npm commands when nvm is installed.
 - Native tests: `cargo test --workspace`
-- WASM build check: `cargo build -p openid-connect-wasi --target wasm32-wasip2 --release`
+- WASM build check: `cargo build -p openid-connect-wasi --target wasm32-wasip3 --release`
   - Note: `oidc-dev`, `oidc-wasm-dev`, and `tests/integration` are native-only (container/process deps) and must be excluded from WASM builds.
 - Follow the verification checklist in `.agents/skills/wasi-testing/SKILL.md` before finishing a change.
 

@@ -292,7 +292,7 @@ async fn prepare_environment(state: &Arc<Mutex<WasmDevState>>) -> Result<()> {
 
     info!("═══════════════════════════════════════════════════════════════");
     info!("  OIDC WASM Dev Environment (two WASI apps behind one proxy)");
-    info!("  Target: wasm32-wasip2  |  Runtime: wasmtime serve");
+    info!("  Target: wasm32-wasip3  |  Runtime: wasmtime serve");
     info!("  Frontend: dedicated admin WASI app with embedded assets");
     info!("  Backend: dedicated OIDC/API WASI app");
     info!("═══════════════════════════════════════════════════════════════");
@@ -1156,7 +1156,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
 // ─── WASM Build ─────────────────────────────────────────────────────────────
 
 async fn build_wasm_package(package: &str) -> Result<()> {
-    info!("Building WASM component `{package}` (wasm32-wasip2)...");
+    info!("Building WASM component `{package}` (wasm32-wasip3)...");
 
     let build = Command::new("cargo")
         .args([
@@ -1165,7 +1165,7 @@ async fn build_wasm_package(package: &str) -> Result<()> {
             "-p",
             package,
             "--target",
-            "wasm32-wasip2",
+            "wasm32-wasip3",
             "--release",
         ])
         .stdout(Stdio::inherit())
@@ -1186,7 +1186,7 @@ async fn build_wasm_package(package: &str) -> Result<()> {
 
 fn wasm_component_path(package: &str) -> String {
     format!(
-        "target/wasm32-wasip2/release/{}.wasm",
+        "target/wasm32-wasip3/release/{}.wasm",
         package.replace('-', "_")
     )
 }
@@ -1234,21 +1234,21 @@ async fn start_backend_wasmtime(state: &Arc<Mutex<WasmDevState>>) -> Result<()> 
 
     let mut cmd = wasmtime_serve_command(BIND_ADDRESS, port);
     cmd.arg("--env")
-        .arg(format!("OIDC_DATABASE_URL={}", &db_url))
+        .arg(format!("OIDC_DATABASE_URL={db_url}"))
         .arg("--env")
         .arg(format!("OIDC_SERVER_PORT={}", port))
         .arg("--env")
         .arg(format!("OIDC_SERVER_BIND_ADDRESS={}", BIND_ADDRESS))
         .arg("--env")
-        .arg(format!("OIDC_ENCRYPTION_KEY={}", &encryption_key))
+        .arg(format!("OIDC_ENCRYPTION_KEY={encryption_key}"))
         .arg("--env")
-        .arg(format!("OIDC_PAIRWISE_SALT={}", &pairwise_salt))
+        .arg(format!("OIDC_PAIRWISE_SALT={pairwise_salt}"))
         .arg("--env")
-        .arg(format!("OIDC_SIGNING_KEY={}", &rsa_pem))
+        .arg(format!("OIDC_SIGNING_KEY={rsa_pem}"))
         .arg("--env")
         .arg("OIDC_SIGNING_KID=key-1")
         .arg("--env")
-        .arg(format!("OIDC_ED25519_KEY={}", &ed25519_pem))
+        .arg(format!("OIDC_ED25519_KEY={ed25519_pem}"))
         .arg("--env")
         .arg("OIDC_ED25519_KID=ed-key-1")
         .arg("--env")

@@ -747,7 +747,7 @@ async fn tls_transport(
     } else {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     }
-    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = rustls::ClientConfig::builder_with_provider(crypto)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|error| OidcError::Internal(format!("TLS configuration failed: {error}")))?

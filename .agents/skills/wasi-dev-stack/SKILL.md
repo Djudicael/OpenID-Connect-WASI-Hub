@@ -52,7 +52,7 @@ Run both from the repository root in WSL.
    `.env`, with dev fallbacks), the `admin-ui` client, and test clients
    (`test-service` / `test-service-secret`). Seeding is idempotent.
 5. **Build**: `npm run build` in `front/admin`; for `oidc-wasm-dev`,
-   `cargo build --target wasm32-wasip2 --release` for both components.
+   `cargo build --target wasm32-wasip3 --release` for both components.
 6. **Run**: native binaries, or `wasmtime serve --addr 127.0.0.1:<port>
    -W component-model-async=y -S p3=y -S cli=y -S inherit-network=y
    -S inherit-env=y -S tcp=y -S allow-ip-name-lookup=y <component>.wasm` with

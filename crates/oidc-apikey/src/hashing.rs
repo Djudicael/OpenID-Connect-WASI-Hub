@@ -2,16 +2,15 @@
 
 use argon2::{
     Argon2,
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
+    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use oidc_core::errors::OidcError;
 
 /// Hash an API key secret using Argon2id.
 pub fn hash_secret(secret: &str) -> Result<String, OidcError> {
-    let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
     argon2
-        .hash_password(secret.as_bytes(), &salt)
+        .hash_password(secret.as_bytes())
         .map(|h| h.to_string())
         .map_err(|e| OidcError::Internal(e.to_string()))
 }

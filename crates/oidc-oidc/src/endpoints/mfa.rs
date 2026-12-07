@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderMap, header::AUTHORIZATION},
 };
 use chrono::{Duration, Utc};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use oidc_core::{
     OidcError,
     models::{MfaCeremony, RecoveryCode, TotpCredential, User, WebauthnCredential},
@@ -646,7 +646,7 @@ trait FlattenValue {
 }
 impl FlattenValue for Option<Value> {
     fn flatten(self) -> Option<Value> {
-        self.and_then(|v| if v.is_null() { None } else { Some(v) })
+        self.filter(|v| !v.is_null())
     }
 }
 

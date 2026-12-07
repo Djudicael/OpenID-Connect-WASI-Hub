@@ -3,29 +3,28 @@
 use oidc_core::OidcError;
 use oidc_core::models::RealmSigningKeys;
 use pkcs8::EncodePrivateKey;
-use rand::rngs::OsRng;
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey, pkcs1::EncodeRsaPrivateKey};
+use rsa::{PrivateKey, PublicKey, pkcs1::EncodeRsaPrivateKey};
 
 /// Generate a fresh RSA 2048 + Ed25519 keypair for a realm.
 ///
 /// Uses pure-Rust crypto (no OpenSSL shell), so it works in both native
-/// and WASI Preview 2 targets.
+/// and WASI 0.3 targets.
 pub fn generate_realm_keys(realm_id: uuid::Uuid) -> Result<RealmSigningKeys, OidcError> {
-    let mut rng = OsRng;
+    let mut rng = rand::rng();
 
     // RSA 2048
-    let rsa_private = RsaPrivateKey::new(&mut rng, 2048)
+    let rsa_private = PrivateKey::new(&mut rng, 2048)
         .map_err(|e| OidcError::Internal(format!("RSA key generation failed: {e}")))?;
-    let rsa_public = RsaPublicKey::from(&rsa_private);
+    let rsa_public = PublicKey::from(&rsa_private);
 
     let rsa_private_pem = rsa_private
         .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
         .map_err(|e| OidcError::Internal(format!("RSA PEM encoding failed: {e}")))?
         .to_string();
 
-    let rsa_public_n = b64_encode(&rsa_public.n().to_bytes_be());
-    let rsa_public_e = b64_encode(&rsa_public.e().to_bytes_be());
+    let rsa_public_n = b64_encode(&rsa_public.n_bytes());
+    let rsa_public_e = b64_encode(&rsa_public.e_bytes());
 
     // Ed25519
     let ed_secret: [u8; 32] = rand::random();
@@ -78,7 +77,7 @@ mod tests {
 
         // Verify PEMs can be parsed back
         use rsa::pkcs1::DecodeRsaPrivateKey;
-        let _ = RsaPrivateKey::from_pkcs1_pem(&keys.rsa_private_pem).unwrap();
+        let _ = PrivateKey::from_pkcs1_pem(&keys.rsa_private_pem).unwrap();
 
         use pkcs8::DecodePrivateKey;
         let _ = ed25519_dalek::SigningKey::from_pkcs8_pem(&keys.ed25519_private_pem).unwrap();

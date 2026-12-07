@@ -191,7 +191,7 @@ impl AuthorizationServiceRepo {
     ) -> Result<(), OidcError> {
         let scopes = serde_json::json!(ticket.scopes);
         conn.execute_params("INSERT INTO authorization_permission_tickets(id,token_hash,realm_id,resource_server_id,requester_id,resource_id,scopes,granted,used,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-            &[&ticket.id,&token_hash,&ticket.realm_id,&ticket.resource_server_id,&ticket.requester_id,&ticket.resource_id,&scopes,&ticket.granted,&ticket.used,&ticket.expires_at]).await.map_err(mapper::pg_err)?;
+            &[&ticket.id,&token_hash,&ticket.realm_id,&ticket.resource_server_id,&ticket.requester_id,&ticket.resource_id,&scopes,&ticket.granted,&ticket.used,&mapper::ts(ticket.expires_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 
@@ -247,7 +247,7 @@ impl AuthorizationServiceRepo {
         item: &RptGrant,
     ) -> Result<(), OidcError> {
         conn.execute_params("INSERT INTO authorization_rpt_grants(id,realm_id,resource_server_id,subject_id,client_id,permissions,revoked,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
-            &[&item.id,&item.realm_id,&item.resource_server_id,&item.subject_id,&item.client_id,&item.permissions,&item.revoked,&item.expires_at]).await.map_err(mapper::pg_err)?;
+            &[&item.id,&item.realm_id,&item.resource_server_id,&item.subject_id,&item.client_id,&item.permissions,&item.revoked,&mapper::ts(item.expires_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 

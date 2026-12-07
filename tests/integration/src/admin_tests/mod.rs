@@ -151,8 +151,7 @@ async fn realm_export_import_is_password_protected_and_restores_identity_data() 
         .unwrap();
     assert_ne!(realm.get::<String>(0).unwrap(), "Changed after export");
     assert!(
-        realm
-            .get::<Option<chrono::DateTime<chrono::Utc>>>(1)
+        oidc_repository::mapper::opt_datetime(&realm, 1)
             .unwrap()
             .is_none()
     );
@@ -382,21 +381,19 @@ async fn test_reencrypt_legacy_secrets_maintenance_endpoint() {
 
     let realm_keys = {
         use pkcs8::EncodePrivateKey;
-        use rand::RngCore;
-        use rand::rngs::OsRng;
         use rsa::pkcs1::EncodeRsaPrivateKey;
         use rsa::traits::PublicKeyParts;
-        use rsa::{RsaPrivateKey, RsaPublicKey};
+        use rsa::{PrivateKey, PublicKey};
 
-        let rsa_private = RsaPrivateKey::new(&mut OsRng, 2048).expect("failed to generate RSA key");
-        let rsa_public = RsaPublicKey::from(&rsa_private);
+        let rsa_private =
+            PrivateKey::new(&mut rand::rng(), 2048).expect("failed to generate RSA key");
+        let rsa_public = PublicKey::from(&rsa_private);
         let rsa_private_pem = rsa_private
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .expect("failed to encode RSA PEM")
             .to_string();
 
-        let mut ed_secret = [0u8; 32];
-        OsRng.fill_bytes(&mut ed_secret);
+        let ed_secret: [u8; 32] = rand::random();
         let ed_signing = ed25519_dalek::SigningKey::from_bytes(&ed_secret);
         let ed_verifying = ed_signing.verifying_key();
         let ed_private_pem = ed_signing
@@ -408,8 +405,8 @@ async fn test_reencrypt_legacy_secrets_maintenance_endpoint() {
             realm_id,
             rsa_private_pem,
             rsa_kid: "key-1".to_string(),
-            rsa_public_n: URL_SAFE_NO_PAD.encode(rsa_public.n().to_bytes_be()),
-            rsa_public_e: URL_SAFE_NO_PAD.encode(rsa_public.e().to_bytes_be()),
+            rsa_public_n: URL_SAFE_NO_PAD.encode(rsa_public.n_bytes()),
+            rsa_public_e: URL_SAFE_NO_PAD.encode(rsa_public.e_bytes()),
             ed25519_private_pem: ed_private_pem,
             ed25519_kid: "ed-key-1".to_string(),
             ed25519_public_x: URL_SAFE_NO_PAD.encode(ed_verifying.to_bytes()),

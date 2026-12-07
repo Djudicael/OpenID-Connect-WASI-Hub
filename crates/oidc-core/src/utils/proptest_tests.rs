@@ -36,7 +36,7 @@ proptest! {
         let challenge = s256_challenge(&verifier);
         prop_assert!(verify_s256(&verifier, &challenge));
         // A different verifier should not match
-        let wrong = format!("{}x", &verifier);
+        let wrong = format!("{}x", verifier);
         if wrong != verifier {
             prop_assert!(!verify_s256(&wrong, &challenge));
         }

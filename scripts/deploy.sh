@@ -67,8 +67,8 @@ echo ""
 if [[ "$SKIP_BUILD" == "false" ]]; then
     echo "[1/5] Building WASM artifact..."
     cd "$PROJECT_ROOT"
-    if cargo build -p openid-connect-wasi --target wasm32-wasip2 --release 2>&1; then
-        WASM_PATH="${PROJECT_ROOT}/target/wasm32-wasip2/release/${WASM_FILENAME}"
+    if cargo build -p openid-connect-wasi --target wasm32-wasip3 --release 2>&1; then
+        WASM_PATH="${PROJECT_ROOT}/target/wasm32-wasip3/release/${WASM_FILENAME}"
         echo "Build complete: ${WASM_PATH}"
     else
         echo "ERROR: Build failed"
@@ -77,7 +77,7 @@ if [[ "$SKIP_BUILD" == "false" ]]; then
 else
     echo "[1/5] Skipping build (--skip-build)"
     if [[ -z "$WASM_PATH" ]]; then
-        WASM_PATH="${PROJECT_ROOT}/target/wasm32-wasip2/release/${WASM_FILENAME}"
+        WASM_PATH="${PROJECT_ROOT}/target/wasm32-wasip3/release/${WASM_FILENAME}"
     fi
 fi
 

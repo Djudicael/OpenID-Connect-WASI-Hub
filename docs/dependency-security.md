@@ -1,74 +1,64 @@
-# Check dependency security before a release
+# Check dependency security and post-quantum posture before a release
 
 [Documentation home](README.md) · [Operations](operations.md)
 
-Use the repository's pinned Rust toolchain and run the commands from the
-repository root in WSL. Cargo.lock and both lockfiles under `patches/` must be
-present. Install `cargo-deny` if it is not available; PostgreSQL integration
-tests need Podman, and the WASI runtime checks need Wasmtime 48.0.1 and OpenSSL.
+Use the repository's pinned Rust toolchain (`1.100.1` with `wasm32-wasip3`) and
+run the commands from the repository root in WSL. Install `cargo-deny` if it is
+not available; WASI `wasm32-wasip3` builds require WASI SDK 34 (for `aws-lc-sys`
+C compilation), PostgreSQL integration tests need Podman, and the WASI runtime
+checks need Wasmtime 48.0.1 and OpenSSL.
 
-## Check the resolved dependencies
+## Check the resolved dependencies and PQC posture
 
 ```bash
 cargo deny --locked check advisories bans licenses sources
 cargo tree --locked -i crypto-bigint
+cargo tree --locked -p openid-connect-wasi --target wasm32-wasip3 -f '{p} ({f})' | grep -E 'rustls v[0-9]' | grep -v 'prefer-post-quantum'
+cargo tree --locked -p openid-connect-wasi --target wasm32-wasip3 -i ring
 ```
 
-The checked-in root lockfile resolves `crypto-bigint 0.7.10`. The local
-`passkey-auth` and `saml` patches move their elliptic-curve dependencies to the
-corrected RustCrypto stack. Their origins, exact changes, licenses and removal
-conditions are documented in [patch maintenance](../patches/README.md).
+Expected posture:
 
-These patches preserve the existing libraries and public application APIs.
-They do not introduce database migrations or a passkey re-enrollment procedure.
-They are maintained locally until compatible upstream releases replace them;
-replacing either library with another implementation would be a separate migration.
+- **Post-quantum TLS (X25519MLKEM768)**: `rustls` (`0.23.48+`) compiles with
+  `aws-lc-rs` and `prefer-post-quantum` for both PostgreSQL (`wasi-pg-client`
+  `0.3.0`) and direct LDAPS/StartTLS (`oidc-oidc`). The `ring` crate is
+  explicitly banned in [deny.toml](../deny.toml).
+- **Post-quantum WebAuthn**: `passkey-auth` (`0.3.2+`) enables its `pqc`
+  feature (`ml-dsa`).
+- **RustCrypto / `crypto-bigint` hardening**: Upstream `passkey-auth` (`0.3.2`),
+  `saml` (`0.1.0-alpha.5`), and `rsa` (`0.10.0`) all resolve a single
+  `crypto-bigint 0.7.12` without local `[patch.crates-io]` overrides.
+- **RSA advisory cleared**: Upgrading `rsa` to `0.10.0` resolved
+  `RUSTSEC-2023-0071`; no RSA exception remains in `deny.toml`.
+- **Frontend audit**: Run `npm audit` in `front/admin` and ensure zero open
+  vulnerabilities before building `oidc-admin-wasi`.
 
-If the security command fails, inspect its advisory and dependency chain before
-releasing. Refresh dependencies with Cargo and rerun the checks. Do not remove
-the patch entries or substitute an advisory exception to clear this failure.
+If any security check fails, inspect its advisory and dependency chain before
+releasing. Refresh dependencies with Cargo or npm and rerun the checks.
 
-## Account for the existing RSA exception
+## Account for tracked advisory exceptions
 
 Passing `cargo deny` means the dependency graph satisfies [deny.toml](../deny.toml),
-including its explicit exceptions. It does not mean every dependency is free of
-known vulnerabilities. The policy still ignores `RUSTSEC-2023-0071` for `rsa`,
-used by the hub's RSA flows. The cryptographic dependency patches do not fix
-that separate issue and add no exception for `RUSTSEC-2026-0387`.
+including its explicit exceptions:
 
-Review the RSA exception when updating its dependency chain. The reason for the
-exception remains recorded in `deny.toml`.
+- `RUSTSEC-2026-0543` (`chrono` is unmaintained): PostgreSQL timestamp binding
+  and decoding already bridge to `jiff` at the `oidc-repository` boundary
+  (`wasi-pg-client 0.3.0`). Migrating the remaining domain/API `chrono` usages
+  across the workspace to `jiff` is tracked as a dedicated follow-up.
+
+Review all exceptions whenever updating dependencies.
 
 ## Validate a dependency update
 
-Run the reproducible [patch test commands](../patches/README.md#validation),
-then the [workspace and WASI checks](../README.md#testing). The standalone
-patch tests run separately because these packages are excluded from workspace
-membership. CI includes both test commands, strict native/WASI Clippy, release
-component builds and the P3 runtime checks.
-
-Use the existing development CLI for runtime verification:
+Run the [workspace and WASI checks](../README.md#testing), including strict
+native and `wasm32-wasip3` Clippy, release component builds, and P3 runtime
+verification:
 
 ```bash
 cargo run --locked -p oidc-wasm-dev -- runtime-test
 ```
 
-The CLI builds the frontend and components, checks HTTP and PostgreSQL under
-Wasmtime, and stops the processes and database it creates. Use `--skip-build`
-only when both components and the `http-client-smoke` probe are already built.
-See the [runtime prerequisites and external database option](../README.md#testing).
-
-The cryptographic suites cover signature verification, altered signatures,
-WebAuthn registration/authentication and attestation cases. Functional tests
-do not prove constant-time machine-code execution. The standalone SAML test
-command runs its library tests; its additional integration corpus is not bundled
-in full. Browser tests and configured third-party identity-provider journeys
-remain separate from these checks.
-
-## Remove an upstreamed patch
-
-Follow the [removal procedure](../patches/README.md#removal) only after verifying
-that the selected upstream release uses the corrected dependency chain. Include
-the matching manifest and Cargo-generated lockfile changes in the same review.
-Remove that package's standalone CI test command when removing its directory.
-Rerun the security, application and WASI checks before publishing new artifacts.
+The CLI builds the frontend and `wasm32-wasip3` components, checks HTTP and
+PostgreSQL under Wasmtime, and stops the processes and database it creates. Use
+`--skip-build` only when both components and the `http-client-smoke` probe are
+already built. See the [runtime prerequisites and external database option](../README.md#testing).

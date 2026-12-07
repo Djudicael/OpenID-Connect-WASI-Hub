@@ -90,8 +90,8 @@ impl RoleRepo {
                 &entity.name,
                 &entity.description,
                 &mapper::to_json_value_vec(&entity.permissions),
-                &entity.created_at,
-                &entity.updated_at,
+                &mapper::ts(entity.created_at),
+                &mapper::ts(entity.updated_at),
                 &entity.client_id,
             ],
         )

@@ -2,14 +2,14 @@
 
 ## Artifacts
 
-Two components on the `wasm32-wasip2` target, each exporting the WASI 0.3
+Two components on the `wasm32-wasip3` target, each exporting the WASI 0.3
 (P3) async HTTP handler:
 
 ```bash
 (cd front/admin && npm ci && npm run build)      # oidc-admin-wasi embeds dist/
-cargo build --locked --release --target wasm32-wasip2 -p openid-connect-wasi -p oidc-admin-wasi --lib
-# → target/wasm32-wasip2/release/openid_connect_wasi.wasm
-# → target/wasm32-wasip2/release/oidc_admin_wasi.wasm
+cargo build --locked --release --target wasm32-wasip3 -p openid-connect-wasi -p oidc-admin-wasi --lib
+# → target/wasm32-wasip3/release/openid_connect_wasi.wasm
+# → target/wasm32-wasip3/release/oidc_admin_wasi.wasm
 ```
 
 `scripts/package-release.sh --version <v>` builds the release bundle used by
@@ -20,7 +20,7 @@ Run one component locally (Wasmtime 48.0.1 or a compatible P3 ABI):
 ```bash
 wasmtime serve -W component-model-async=y -S p3=y -S cli=y -S inherit-network=y \
   -S inherit-env=y -S tcp=y -S allow-ip-name-lookup=y \
-  target/wasm32-wasip2/release/openid_connect_wasi.wasm
+  target/wasm32-wasip3/release/openid_connect_wasi.wasm
 ```
 
 ## Topology

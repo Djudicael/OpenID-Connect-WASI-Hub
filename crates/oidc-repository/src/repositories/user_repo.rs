@@ -123,7 +123,7 @@ impl UserRepo {
                 &entity.locale,
                 &entity.attributes,
                 &entity.enabled,
-                &entity.updated_at,
+                &mapper::ts(entity.updated_at),
             ],
         )
         .await

@@ -90,10 +90,61 @@ pub fn opt_i64(row: &Row, idx: usize) -> Result<Option<i64>, OidcError> {
     row.get::<Option<i64>>(idx).map_err(pg_err)
 }
 
+/// Convert a `jiff::Timestamp` into `chrono::DateTime<chrono::Utc>`.
+pub fn jiff_to_chrono(ts: jiff::Timestamp) -> Result<chrono::DateTime<chrono::Utc>, OidcError> {
+    let total_nanos = ts.as_nanosecond();
+    let secs = i64::try_from(total_nanos.div_euclid(1_000_000_000))
+        .map_err(|_| OidcError::Internal(format!("timestamp out of range: {ts}")))?;
+    let nanos = total_nanos.rem_euclid(1_000_000_000) as u32;
+    chrono::DateTime::from_timestamp(secs, nanos)
+        .ok_or_else(|| OidcError::Internal(format!("timestamp out of range: {ts}")))
+}
+
+/// Convert a `chrono::DateTime<chrono::Utc>` into a `jiff::Timestamp` for `wasi-pg-client` parameters.
+pub fn pg_timestamp(dt: chrono::DateTime<chrono::Utc>) -> jiff::Timestamp {
+    let nanos =
+        i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos());
+    jiff::Timestamp::from_nanosecond(nanos).expect("DateTime<Utc> fits in jiff::Timestamp")
+}
+
+/// Convert an optional `chrono::DateTime<chrono::Utc>` into an optional `jiff::Timestamp`.
+pub fn opt_pg_timestamp(dt: Option<chrono::DateTime<chrono::Utc>>) -> Option<jiff::Timestamp> {
+    dt.map(pg_timestamp)
+}
+
+/// Conversion trait for binding `chrono::DateTime<Utc>` or `Option<DateTime<Utc>>`
+/// values as `jiff::Timestamp` parameters for `wasi-pg-client` 0.3+.
+pub trait IntoPgTimestamp {
+    type Output: wasi_pg_client::ToSql;
+
+    fn into_pg_timestamp(self) -> Self::Output;
+}
+
+impl IntoPgTimestamp for chrono::DateTime<chrono::Utc> {
+    type Output = jiff::Timestamp;
+
+    fn into_pg_timestamp(self) -> jiff::Timestamp {
+        pg_timestamp(self)
+    }
+}
+
+impl IntoPgTimestamp for Option<chrono::DateTime<chrono::Utc>> {
+    type Output = Option<jiff::Timestamp>;
+
+    fn into_pg_timestamp(self) -> Option<jiff::Timestamp> {
+        opt_pg_timestamp(self)
+    }
+}
+
+/// Convert a `DateTime<Utc>` or `Option<DateTime<Utc>>` into a `ToSql`-compatible `jiff::Timestamp`.
+pub fn ts<T: IntoPgTimestamp>(value: T) -> T::Output {
+    value.into_pg_timestamp()
+}
+
 /// Extract a required `DateTime<Utc>` from a row column.
 pub fn datetime(row: &Row, idx: usize) -> Result<chrono::DateTime<chrono::Utc>, OidcError> {
-    row.get::<chrono::DateTime<chrono::Utc>>(idx)
-        .map_err(pg_err)
+    let ts = row.get::<jiff::Timestamp>(idx).map_err(pg_err)?;
+    jiff_to_chrono(ts)
 }
 
 /// Extract an optional `DateTime<Utc>` from a row column.
@@ -101,8 +152,10 @@ pub fn opt_datetime(
     row: &Row,
     idx: usize,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, OidcError> {
-    row.get::<Option<chrono::DateTime<chrono::Utc>>>(idx)
-        .map_err(pg_err)
+    row.get::<Option<jiff::Timestamp>>(idx)
+        .map_err(pg_err)?
+        .map(jiff_to_chrono)
+        .transpose()
 }
 
 /// Extract a required `Vec<u8>` from a row column.
@@ -149,5 +202,16 @@ mod tests {
         let json = to_json_value_vec(&values);
 
         assert_eq!(json, serde_json::json!([]));
+    }
+
+    #[test]
+    fn timestamp_roundtrip_preserves_nanoseconds() {
+        let dt = chrono::DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
+        let pg = pg_timestamp(dt);
+        assert_eq!(jiff_to_chrono(pg).unwrap(), dt);
+
+        let pre_epoch = chrono::DateTime::from_timestamp(-86_400, 987_654_321).unwrap();
+        let pre_pg = pg_timestamp(pre_epoch);
+        assert_eq!(jiff_to_chrono(pre_pg).unwrap(), pre_epoch);
     }
 }

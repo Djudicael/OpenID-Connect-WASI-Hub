@@ -41,13 +41,13 @@ impl DeviceCodeRepo {
                 &entity.user_code,
                 &entity.verification_uri,
                 &entity.verification_uri_complete,
-                &entity.expires_at,
+                &mapper::ts(entity.expires_at),
                 &entity.interval,
                 &entity.used,
                 &entity.authorized,
                 &entity.user_id,
                 &to_json_value_vec(&entity.scope),
-                &entity.created_at,
+                &mapper::ts(entity.created_at),
             ],
         )
         .await

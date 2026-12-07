@@ -35,7 +35,7 @@ The crate **fails to build until `front/admin/dist` exists**:
 
 ```bash
 (cd front/admin && npm ci && npm run build)
-cargo build -p oidc-admin-wasi --target wasm32-wasip2 --release
+cargo build -p oidc-admin-wasi --target wasm32-wasip3 --release
 ```
 
 `build.rs` lists the required assets (`dist/index.html`, `dist/js/index.js`,

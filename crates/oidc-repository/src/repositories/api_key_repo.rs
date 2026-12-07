@@ -105,11 +105,11 @@ impl ApiKeyRepo {
                 &mapper::to_json_value_vec(&entity.scopes),
                 &entity.revoked,
                 &entity.request_count,
-                &entity.expires_at,
-                &entity.last_used_at,
-                &entity.created_at,
+                &mapper::ts(entity.expires_at),
+                &mapper::ts(entity.last_used_at),
+                &mapper::ts(entity.created_at),
                 &entity.created_by,
-                &entity.rotated_at,
+                &mapper::ts(entity.rotated_at),
             ],
         )
         .await

@@ -11,14 +11,13 @@ use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::Rng;
 use rsa::Oaep;
-use rsa::RsaPrivateKey;
-use rsa::RsaPublicKey;
+use rsa::PrivateKey;
+use rsa::PublicKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::pkcs8::DecodePublicKey;
-use rsa::sha2::Sha256;
 use serde_json::json;
+use sha2::Sha256;
 
 use crate::OidcError;
 
@@ -42,15 +41,15 @@ pub fn encrypt_jwe_dir(payload: &str, symmetric_key: &[u8]) -> Result<String, Oi
         .encode(serde_json::to_vec(&header).map_err(|e| OidcError::Internal(e.to_string()))?);
 
     // Generate random IV (96 bits for GCM)
-    let iv: [u8; 12] = rand::thread_rng().r#gen();
+    let iv: [u8; 12] = rand::random();
     let iv_b64 = URL_SAFE_NO_PAD.encode(iv);
 
     // Encrypt
     let cipher = Aes256Gcm::new_from_slice(symmetric_key)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
-    let nonce = Nonce::from_slice(&iv);
+    let nonce = Nonce::from(iv);
     let ciphertext = cipher
-        .encrypt(nonce, payload.as_bytes())
+        .encrypt(&nonce, payload.as_bytes())
         .map_err(|e| OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
 
     // ciphertext from aes-gcm includes the tag appended (last 16 bytes)
@@ -111,12 +110,9 @@ pub fn decrypt_jwe_dir(jwe: &str, symmetric_key: &[u8]) -> Result<String, OidcEr
     let iv_bytes = URL_SAFE_NO_PAD
         .decode(parts[2])
         .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE IV base64: {e}")))?;
-    if iv_bytes.len() != 12 {
-        return Err(OidcError::InvalidInput(format!(
-            "JWE IV must be 12 bytes, got {}",
-            iv_bytes.len()
-        )));
-    }
+    let iv_array: [u8; 12] = iv_bytes.as_slice().try_into().map_err(|_| {
+        OidcError::InvalidInput(format!("JWE IV must be 12 bytes, got {}", iv_bytes.len()))
+    })?;
 
     // Decode ciphertext
     let ct_bytes = URL_SAFE_NO_PAD
@@ -142,9 +138,9 @@ pub fn decrypt_jwe_dir(jwe: &str, symmetric_key: &[u8]) -> Result<String, OidcEr
     // Decrypt
     let cipher = Aes256Gcm::new_from_slice(symmetric_key)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
-    let nonce = Nonce::from_slice(&iv_bytes);
+    let nonce = Nonce::from(iv_array);
     let plaintext = cipher
-        .decrypt(nonce, ciphertext_with_tag.as_ref())
+        .decrypt(&nonce, ciphertext_with_tag.as_ref())
         .map_err(|e| OidcError::Internal(format!("AES-GCM decrypt error: {e}")))?;
 
     String::from_utf8(plaintext)
@@ -167,27 +163,27 @@ pub fn encrypt_jwe_rsa_oaep_256(
         .encode(serde_json::to_vec(&header).map_err(|e| OidcError::Internal(e.to_string()))?);
 
     // Generate random CEK (content encryption key) — 32 bytes for A256GCM
-    let cek: [u8; 32] = rand::thread_rng().r#gen();
+    let cek: [u8; 32] = rand::random();
 
     // Encrypt CEK with RSA-OAEP-256
-    let public_key = RsaPublicKey::from_public_key_pem(rsa_public_key_pem)
+    let public_key = PublicKey::from_public_key_pem(rsa_public_key_pem)
         .map_err(|e| OidcError::InvalidInput(format!("Invalid RSA public key PEM: {e}")))?;
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let encrypted_cek = public_key
-        .encrypt(&mut rng, Oaep::new::<Sha256>(), &cek)
+        .encrypt(&mut rng, Oaep::<Sha256>::new(), &cek)
         .map_err(|e| OidcError::Internal(format!("RSA encryption error: {e}")))?;
     let encrypted_key_b64 = URL_SAFE_NO_PAD.encode(&encrypted_cek);
 
     // Generate random IV
-    let iv: [u8; 12] = rand::thread_rng().r#gen();
+    let iv: [u8; 12] = rand::random();
     let iv_b64 = URL_SAFE_NO_PAD.encode(iv);
 
     // Encrypt payload with AES-256-GCM using CEK
     let cipher = Aes256Gcm::new_from_slice(&cek)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
-    let nonce = Nonce::from_slice(&iv);
+    let nonce = Nonce::from(iv);
     let ciphertext = cipher
-        .encrypt(nonce, payload.as_bytes())
+        .encrypt(&nonce, payload.as_bytes())
         .map_err(|e| OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
 
     let (ct, tag) = ciphertext.split_at(ciphertext.len() - 16);
@@ -237,22 +233,19 @@ pub fn decrypt_jwe_rsa_oaep_256(jwe: &str, rsa_private_key_pem: &str) -> Result<
         .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE encrypted key base64: {e}")))?;
 
     // Decrypt CEK using RSA-OAEP-256
-    let private_key = RsaPrivateKey::from_pkcs8_pem(rsa_private_key_pem)
+    let private_key = PrivateKey::from_pkcs8_pem(rsa_private_key_pem)
         .map_err(|e| OidcError::InvalidInput(format!("Invalid RSA private key PEM: {e}")))?;
     let cek = private_key
-        .decrypt(Oaep::new::<Sha256>(), &encrypted_cek)
+        .decrypt(Oaep::<Sha256>::new(), &encrypted_cek)
         .map_err(|e| OidcError::Internal(format!("RSA-OAEP-256 decryption error: {e}")))?;
 
     // Decode IV (nonce)
     let iv_bytes = URL_SAFE_NO_PAD
         .decode(parts[2])
         .map_err(|e| OidcError::InvalidInput(format!("Invalid JWE IV base64: {e}")))?;
-    if iv_bytes.len() != 12 {
-        return Err(OidcError::InvalidInput(format!(
-            "JWE IV must be 12 bytes, got {}",
-            iv_bytes.len()
-        )));
-    }
+    let iv_array: [u8; 12] = iv_bytes.as_slice().try_into().map_err(|_| {
+        OidcError::InvalidInput(format!("JWE IV must be 12 bytes, got {}", iv_bytes.len()))
+    })?;
 
     // Decode ciphertext
     let ct_bytes = URL_SAFE_NO_PAD
@@ -278,9 +271,9 @@ pub fn decrypt_jwe_rsa_oaep_256(jwe: &str, rsa_private_key_pem: &str) -> Result<
     // Decrypt with AES-256-GCM using the CEK
     let cipher = Aes256Gcm::new_from_slice(&cek)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
-    let nonce = Nonce::from_slice(&iv_bytes);
+    let nonce = Nonce::from(iv_array);
     let plaintext = cipher
-        .decrypt(nonce, ciphertext_with_tag.as_ref())
+        .decrypt(&nonce, ciphertext_with_tag.as_ref())
         .map_err(|e| OidcError::Internal(format!("AES-GCM decrypt error: {e}")))?;
 
     String::from_utf8(plaintext)
@@ -386,9 +379,9 @@ mod tests {
     use super::*;
 
     /// Generate an RSA-2048 key pair for testing.
-    fn generate_rsa_keypair() -> (RsaPrivateKey, String, String) {
-        let mut rng = rand::thread_rng();
-        let private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+    fn generate_rsa_keypair() -> (PrivateKey, String, String) {
+        let mut rng = rand::rng();
+        let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
         let public_key = private_key.to_public_key();
 
         let private_pem =
@@ -406,7 +399,7 @@ mod tests {
 
     #[test]
     fn test_encrypt_jwe_dir_round_trip_format() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let jwe = encrypt_jwe_dir("hello world", &key).unwrap();
 
         let parts: Vec<&str> = jwe.split('.').collect();
@@ -433,7 +426,7 @@ mod tests {
 
     #[test]
     fn test_encrypt_jwe_dir_header_contains_alg_dir() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let jwe = encrypt_jwe_dir("payload", &key).unwrap();
         let header_b64 = jwe.split('.').next().unwrap();
         let header_json: serde_json::Value =
@@ -451,7 +444,7 @@ mod tests {
 
     #[test]
     fn test_encrypt_id_token_if_configured_unsupported_enc() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let result = encrypt_id_token_if_configured(
             "token",
             Some("dir"),
@@ -491,8 +484,8 @@ mod tests {
 
     #[test]
     fn test_encrypt_jwe_dir_different_keys_produce_different_ciphertexts() {
-        let key1: [u8; 32] = rand::thread_rng().r#gen();
-        let key2: [u8; 32] = rand::thread_rng().r#gen();
+        let key1: [u8; 32] = rand::random();
+        let key2: [u8; 32] = rand::random();
         let jwe1 = encrypt_jwe_dir("same payload", &key1).unwrap();
         let jwe2 = encrypt_jwe_dir("same payload", &key2).unwrap();
         assert_ne!(jwe1, jwe2);
@@ -500,7 +493,7 @@ mod tests {
 
     #[test]
     fn test_encrypt_jwe_dir_same_key_different_ivs() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let jwe1 = encrypt_jwe_dir("same payload", &key).unwrap();
         let jwe2 = encrypt_jwe_dir("same payload", &key).unwrap();
         assert_ne!(jwe1, jwe2);
@@ -510,7 +503,7 @@ mod tests {
 
     #[test]
     fn test_decrypt_jwe_dir_round_trip() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let payload = "hello world";
         let jwe = encrypt_jwe_dir(payload, &key).unwrap();
         let decrypted = decrypt_jwe_dir(&jwe, &key).unwrap();
@@ -519,7 +512,7 @@ mod tests {
 
     #[test]
     fn test_decrypt_jwe_dir_round_trip_empty_payload() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let payload = "";
         let jwe = encrypt_jwe_dir(payload, &key).unwrap();
         let decrypted = decrypt_jwe_dir(&jwe, &key).unwrap();
@@ -528,7 +521,7 @@ mod tests {
 
     #[test]
     fn test_decrypt_jwe_dir_round_trip_json_payload() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let payload = r#"{"sub":"1234567890","name":"John Doe","iat":1516239022}"#;
         let jwe = encrypt_jwe_dir(payload, &key).unwrap();
         let decrypted = decrypt_jwe_dir(&jwe, &key).unwrap();
@@ -537,8 +530,8 @@ mod tests {
 
     #[test]
     fn test_decrypt_jwe_dir_wrong_key_fails() {
-        let key1: [u8; 32] = rand::thread_rng().r#gen();
-        let key2: [u8; 32] = rand::thread_rng().r#gen();
+        let key1: [u8; 32] = rand::random();
+        let key2: [u8; 32] = rand::random();
         let jwe = encrypt_jwe_dir("secret data", &key1).unwrap();
         let result = decrypt_jwe_dir(&jwe, &key2);
         assert!(result.is_err());
@@ -555,14 +548,14 @@ mod tests {
 
     #[test]
     fn test_decrypt_jwe_dir_rejects_malformed_jwe() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let result = decrypt_jwe_dir("not.enough.parts", &key);
         assert!(result.is_err());
     }
 
     #[test]
     fn test_decrypt_jwe_dir_rejects_wrong_alg() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         // Encrypt with dir, then tamper the header to say RSA-OAEP-256
         let jwe = encrypt_jwe_dir("test", &key).unwrap();
         let parts: Vec<&str> = jwe.split('.').collect();
@@ -607,9 +600,9 @@ mod tests {
 
     #[test]
     fn test_decrypt_jwe_rsa_oaep_256_wrong_key_fails() {
-        let mut rng = rand::thread_rng();
-        let private_key_1 = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let private_key_2 = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let mut rng = rand::rng();
+        let private_key_1 = PrivateKey::new(&mut rng, 2048).unwrap();
+        let private_key_2 = PrivateKey::new(&mut rng, 2048).unwrap();
         let public_pem_1 = rsa::pkcs8::EncodePublicKey::to_public_key_pem(
             &private_key_1.to_public_key(),
             rsa::pkcs8::LineEnding::LF,
@@ -652,7 +645,7 @@ mod tests {
 
     #[test]
     fn test_decrypt_jwe_dispatches_dir() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let payload = "dispatch test dir";
         let jwe = encrypt_jwe_dir(payload, &key).unwrap();
         let decrypted = decrypt_jwe(&jwe, Some(&key), None).unwrap();
@@ -670,7 +663,7 @@ mod tests {
 
     #[test]
     fn test_decrypt_jwe_dir_missing_key() {
-        let key: [u8; 32] = rand::thread_rng().r#gen();
+        let key: [u8; 32] = rand::random();
         let jwe = encrypt_jwe_dir("test", &key).unwrap();
         let result = decrypt_jwe(&jwe, None, None);
         assert!(result.is_err());

@@ -37,7 +37,7 @@ serve as the reference point for future regressions.
 |-----------------|-------|
 | **Date**        | _YYYY-MM-DD_ |
 | **Git Commit**  | _short hash_ |
-| **Target**      | _native / wasm32-wasip2_ |
+| **Target**      | _native / wasm32-wasip3_ |
 | **Runtime**     | _wasmtime X.Y.Z / native tokio_ |
 | **Host OS**     | _e.g. Ubuntu 22.04_ |
 | **CPU**         | _e.g. AMD EPYC 7763 8 vCPU_ |

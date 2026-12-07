@@ -12,7 +12,13 @@ path = "src/main.rs"
 [dependencies]
 # Dev orchestration (same as oidc-dev)
 rustainers = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "signal", "time"] }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "process",
+    "signal",
+    "time",
+] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
@@ -21,7 +27,12 @@ serde_json = { workspace = true }
 dotenvy = { workspace = true }
 
 # Database
-wasi-pg-client = { workspace = true, features = ["tokio-transport", "uuid", "chrono", "serde-json"] }
+wasi-pg-client = { workspace = true, features = [
+    "tokio-transport",
+    "uuid",
+    "jiff",
+    "serde-json",
+] }
 
 # Repository & API key layers
 oidc-repository = { workspace = true }

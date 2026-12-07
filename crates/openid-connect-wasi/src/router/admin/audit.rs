@@ -2054,7 +2054,7 @@ pub async fn reencrypt_legacy_secrets(State(state): State<AppState>, auth: Admin
                 continue;
             }
         };
-        let created_at = match row.get::<chrono::DateTime<chrono::Utc>>(8) {
+        let created_at = match oidc_repository::mapper::datetime(row, 8) {
             Ok(value) => value,
             Err(e) => {
                 tracing::warn!("skip unreadable realm key created_at for {realm_id}: {e}");

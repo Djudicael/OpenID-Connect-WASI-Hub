@@ -324,14 +324,17 @@ impl OidcState {
         let key_bytes = self.decode_encryption_key()?;
         let cipher = Aes256Gcm::new_from_slice(&key_bytes)
             .map_err(|e| oidc_core::OidcError::Internal(format!("AES key error: {e}")))?;
-        let nonce = Nonce::from_slice(nonce_bytes);
+        let nonce_arr: [u8; 12] = nonce_bytes
+            .try_into()
+            .map_err(|_| oidc_core::OidcError::Internal("Invalid nonce length".into()))?;
+        let nonce = Nonce::from(nonce_arr);
 
         let mut combined = Vec::with_capacity(ct.len() + tag.len());
         combined.extend_from_slice(ct);
         combined.extend_from_slice(tag);
 
         let decrypted = cipher
-            .decrypt(nonce, combined.as_ref())
+            .decrypt(&nonce, combined.as_ref())
             .map_err(|e| oidc_core::OidcError::Internal(format!("Decryption error: {e}")))?;
 
         Ok(decrypted)
@@ -352,10 +355,10 @@ impl OidcState {
         let mut nonce_bytes = [0u8; 12];
         getrandom::fill(&mut nonce_bytes)
             .map_err(|e| oidc_core::OidcError::Internal(format!("getrandom failed: {e}")))?;
-        let nonce = Nonce::from_slice(&nonce_bytes);
+        let nonce = Nonce::from(nonce_bytes);
 
         let ciphertext = cipher
-            .encrypt(nonce, raw_key)
+            .encrypt(&nonce, raw_key)
             .map_err(|e| oidc_core::OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
 
         // ciphertext includes tag appended (last 16 bytes)

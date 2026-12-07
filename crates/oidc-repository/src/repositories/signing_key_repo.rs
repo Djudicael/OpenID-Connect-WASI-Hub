@@ -91,9 +91,9 @@ impl SigningKeyRepo {
                 &entity.public_key_pem,
                 &entity.private_key_pem_encrypted,
                 &entity.active,
-                &entity.created_at,
-                &entity.expires_at,
-                &entity.retired_at,
+                &mapper::ts(entity.created_at),
+                &mapper::ts(entity.expires_at),
+                &mapper::ts(entity.retired_at),
             ],
         )
         .await
@@ -126,8 +126,8 @@ impl SigningKeyRepo {
                 &entity.public_key_pem,
                 &entity.private_key_pem_encrypted,
                 &entity.active,
-                &entity.expires_at,
-                &entity.retired_at,
+                &mapper::ts(entity.expires_at),
+                &mapper::ts(entity.retired_at),
                 &entity.id,
             ],
         )

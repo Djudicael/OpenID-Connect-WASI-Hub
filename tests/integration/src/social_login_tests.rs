@@ -10,18 +10,15 @@ use crate::helpers::app::TestApp;
 
 fn encrypt_test_secret(plaintext: &str) -> String {
     use pkcs8::EncodePrivateKey;
-    use rand::RngCore;
-    use rand::rngs::OsRng;
     use rsa::pkcs1::EncodeRsaPrivateKey;
 
-    let rsa_key = rsa::RsaPrivateKey::new(&mut OsRng, 2048).expect("failed to generate RSA key");
+    let rsa_key = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("failed to generate RSA key");
     let rsa_pem = rsa_key
         .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
         .expect("failed to serialize RSA key")
         .to_string();
 
-    let mut secret_bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut secret_bytes);
+    let secret_bytes: [u8; 32] = rand::random();
     let ed_key = ed25519_dalek::SigningKey::from_bytes(&secret_bytes);
     let ed_pem = ed_key
         .to_pkcs8_pem(pkcs8::LineEnding::LF)

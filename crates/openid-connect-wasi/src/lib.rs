@@ -1,7 +1,7 @@
 //! # openid-connect-wasi
 //!
 //! WASI-first HTTP server for the OpenID Connect Hub.
-//! Compiles to both native (dev/tests) and wasm32-wasip2 (production).
+//! Compiles to both native (dev/tests) and wasm32-wasip3 (production).
 
 #![allow(missing_docs)]
 

@@ -86,7 +86,7 @@ impl RequiredActionRepo {
         conn: &mut Connection,
         v: &RequiredActionSession,
     ) -> Result<(), OidcError> {
-        conn.execute_params("INSERT INTO required_action_sessions(id,token_hash,user_id,realm_id,client_id,expires_at) VALUES($1,$2,$3,$4,$5,$6)", &[&v.id,&v.token_hash,&v.user_id,&v.realm_id,&v.client_id,&v.expires_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO required_action_sessions(id,token_hash,user_id,realm_id,client_id,expires_at) VALUES($1,$2,$3,$4,$5,$6)", &[&v.id,&v.token_hash,&v.user_id,&v.realm_id,&v.client_id,&mapper::ts(v.expires_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
     pub async fn find_session(

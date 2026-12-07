@@ -5,14 +5,14 @@
 This guide covers the recurring tasks visible in the administration console. Deployment-specific monitoring, database backup, and secret management should also follow your hosting platform's procedures.
 
 For the WASI deployment, both the Hub and admin frontend use P3 HTTP handlers on
-the `wasm32-wasip2` compiler target. Use Wasmtime 48.0.1 or a compatible P3 runtime
+the `wasm32-wasip3` compiler target. Use Wasmtime 48.0.1 or a compatible P3 runtime
 and enable `component-model-async`, `p3`, and the documented network capabilities.
 See the [runtime setup](../README.md#wasm-runtime-wasmtime-serve) and
 [runtime validation commands](../README.md#testing) before upgrading an instance.
 
 Before releasing dependency updates, follow [dependency security checks](dependency-security.md).
-That guide covers the local WebAuthn/SAML fixes, the existing RSA advisory
-exception, and the checks needed before removing a patch.
+That guide covers `cargo-deny` policy checks, post-quantum TLS verification
+(`rustls` with `prefer-post-quantum` and `aws-lc-rs`), and tracked advisory exceptions.
 
 ## Monitor availability
 

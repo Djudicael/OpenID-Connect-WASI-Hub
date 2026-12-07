@@ -23,7 +23,7 @@ use tracing::{info, warn};
 
 use super::{BACKEND_WASM, FRONTEND_WASM, WasmDevState};
 
-const PROBE: &str = "target/wasm32-wasip2/release/examples/http_client_smoke.wasm";
+const PROBE: &str = "target/wasm32-wasip3/release/examples/http_client_smoke.wasm";
 
 pub async fn run(state: &Arc<Mutex<WasmDevState>>, args: &[String]) -> Result<()> {
     let skip_build = match args {
@@ -44,7 +44,7 @@ pub async fn run(state: &Arc<Mutex<WasmDevState>>, args: &[String]) -> Result<()
                 "--example",
                 "http-client-smoke",
                 "--target",
-                "wasm32-wasip2",
+                "wasm32-wasip3",
                 "--release",
             ])
             .status()

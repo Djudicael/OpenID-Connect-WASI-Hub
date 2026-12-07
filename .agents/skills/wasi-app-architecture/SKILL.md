@@ -1,6 +1,6 @@
 ---
 name: wasi-app-architecture
-description: Architecture of the OpenID Connect WASI Hub — Rust crates compiled to WASI 0.3 (P3 async) components on the wasm32-wasip2 target, PostgreSQL through wasi-pg-client, and a lit-html admin UI served from its own WASI component. Use when adding a crate, deciding where code belongs, adding a feature end to end, choosing a library, or reviewing a change for structure. Start here; it routes to the specialised wasi-* skills.
+description: Architecture of the OpenID Connect WASI Hub — Rust crates compiled to WASI 0.3 (P3 async) components on the wasm32-wasip3 target, PostgreSQL through wasi-pg-client, and a lit-html admin UI served from its own WASI component. Use when adding a crate, deciding where code belongs, adding a feature end to end, choosing a library, or reviewing a change for structure. Start here; it routes to the specialised wasi-* skills.
 ---
 
 # OpenID Connect WASI Hub architecture
@@ -10,7 +10,7 @@ explicit option. Prefer small, flat modules. Avoid clever generics.
 
 ## Non-negotiable rules
 
-1. **The primary target is `wasm32-wasip2`. Native is for development and tests.**
+1. **The primary target is `wasm32-wasip3`. Native is for development and tests.**
    `openid-connect-wasi` and `oidc-admin-wasi` compile on both targets. Native
    code exists only for `cargo run`, tests, and tooling.
 2. **Library choices are fixed** (table below). Do not add an alternative
@@ -36,12 +36,12 @@ explicit option. Prefer small, flat modules. Avoid clever generics.
 
 ## Fixed library choices
 
-| Concern | WASI (wasm32-wasip2) | Native (dev/tests) |
+| Concern | WASI (wasm32-wasip3) | Native (dev/tests) |
 |---|---|---|
 | HTTP server | `axum` 0.8 (`default-features = false`) + `wasip3::exports::http::handler::Guest`, bridged by `oidc-wasi-http::handle` | `axum` + `tokio` (`server::starter::run_tcp`) |
-| Async runtime | component-model P3 async executor (`wasip3` 0.8), `futures-concurrency` for races/timeouts | `tokio` |
+| Async runtime | component-model P3 async executor (`wasip3` 0.11 / `wasi-0.3.2`), `futures-concurrency` for races/timeouts | `tokio` |
 | Outbound HTTP | `oidc_wasi_http::send` / `read_body` | `reqwest` (rustls, no default features) |
-| PostgreSQL | `wasi-pg-client` latest (`0.2.1`, P3 async sockets) | `wasi-pg-client` + `tokio-transport` |
+| PostgreSQL | `wasi-pg-client` latest (`0.3.0`, P3 async sockets, PQC TLS via `aws-lc-rs`) | `wasi-pg-client` + `tokio-transport` |
 | Errors | `oidc_core::OidcError` (`thiserror`), `anyhow` only in binaries/tooling | same |
 | Serialization | `serde`, `serde_json`, `serde_urlencoded` | same |
 | IDs / time | `uuid` (v4/v7), `chrono` | same |
@@ -56,8 +56,8 @@ explicit option. Prefer small, flat modules. Avoid clever generics.
 ```text
 openid_connect_wasi/
 ├── Cargo.toml                  # workspace, [workspace.dependencies], profiles
-├── rust-toolchain.toml         # pinned channel + wasm32-wasip2 target
-├── .cargo/config.toml          # wasm32-wasip2 runner with P3 flags
+├── rust-toolchain.toml         # pinned channel + wasm32-wasip3 target
+├── .cargo/config.toml          # wasm32-wasip3 runner with P3 flags
 ├── crates/
 │   ├── oidc-core/              # models, traits (ports), OidcError, pure utils
 │   ├── oidc-repository/        # PostgreSQL repositories, Connection, with_transaction!, mapper
@@ -123,7 +123,7 @@ packaged, or configured.
 - Does `oidc-core` still compile without I/O crates (`wasi-pg-client`, `axum`)?
 - Is every new dependency declared in `[workspace.dependencies]`, and is it
   wasm-safe or gated to native?
-- Does `cargo build -p openid-connect-wasi --target wasm32-wasip2 --release`
+- Does `cargo build -p openid-connect-wasi --target wasm32-wasip3 --release`
   still succeed?
 - Are SQL statements parameterised (`$1`, `$2`)? Are user inputs validated at
   the router boundary?

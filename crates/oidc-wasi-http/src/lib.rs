@@ -1,6 +1,6 @@
 //! WASI 0.3 HTTP adapters shared by the Hub and the embedded admin server.
 //!
-//! Components keep Rust's stable `wasm32-wasip2` target while HTTP, clocks,
+//! Components keep Rust's stable `wasm32-wasip3` target while HTTP, clocks,
 //! and PostgreSQL run on the component model's native asynchronous P3 executor.
 
 #![cfg(target_arch = "wasm32")]

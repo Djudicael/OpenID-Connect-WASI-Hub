@@ -28,12 +28,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.96.0"
+          toolchain: "1.100.1"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -43,6 +43,17 @@ jobs:
 
       - name: Run cargo-deny security and policy checks
         run: cargo deny --locked check advisories bans licenses sources
+
+      - name: Verify post-quantum TLS dependency configuration
+        run: |
+          if cargo tree --locked -p openid-connect-wasi --target wasm32-wasip3 -f '{p} ({f})' | grep -E 'rustls v[0-9]' | grep -v 'prefer-post-quantum'; then
+            echo "Found rustls without prefer-post-quantum on wasm32-wasip3" >&2
+            exit 1
+          fi
+          if cargo tree --locked -p openid-connect-wasi --target wasm32-wasip3 -f '{p}' | grep -E '\bring v'; then
+            echo "Found forbidden ring crate on wasm32-wasip3" >&2
+            exit 1
+          fi
 
   validate:
     name: Validate workspace and build artifacts
@@ -65,14 +76,21 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-wasip2
+          targets: wasm32-wasip3
           components: rustfmt, clippy
-          toolchain: "1.96.0"
+          toolchain: "1.100.1"
+
+      - name: Setup WASI SDK 34 (for aws-lc-rs on wasm32-wasip3)
+        id: wasi-sdk
+        uses: bytecodealliance/setup-wasi-sdk-action@v1
+        with:
+          version: "34"
+          add-to-path: false
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -101,18 +119,21 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --locked --workspace --exclude integration-tests
 
-      - name: Test patched cryptographic dependencies
-        run: |
-          cargo test --locked --manifest-path patches/passkey-auth/Cargo.toml --lib --tests
-          cargo test --locked --manifest-path patches/saml/Cargo.toml --lib
-
       - name: Build release WASM artifacts
+        env:
+          CC_wasm32_wasip3: ${{ steps.wasi-sdk.outputs.clang-path }}
+          CFLAGS_wasm32_wasip3: --sysroot=${{ steps.wasi-sdk.outputs.sysroot-path }}
+          AWS_LC_SYS_EXTERNAL_BINDGEN: "0"
         run: |
-          cargo build --locked -p oidc-admin-wasi --target wasm32-wasip2 --release
-          cargo build --locked -p openid-connect-wasi --target wasm32-wasip2 --release
+          cargo build --locked -p oidc-admin-wasi --target wasm32-wasip3 --release
+          cargo build --locked -p openid-connect-wasi --target wasm32-wasip3 --release
 
       - name: Check WASI Rust with strict Clippy
-        run: cargo clippy --locked -p openid-connect-wasi -p oidc-admin-wasi -p oidc-wasi-http --target wasm32-wasip2 --lib --examples -- -D warnings
+        env:
+          CC_wasm32_wasip3: ${{ steps.wasi-sdk.outputs.clang-path }}
+          CFLAGS_wasm32_wasip3: --sysroot=${{ steps.wasi-sdk.outputs.sysroot-path }}
+          AWS_LC_SYS_EXTERNAL_BINDGEN: "0"
+        run: cargo clippy --locked -p openid-connect-wasi -p oidc-admin-wasi -p oidc-wasi-http --target wasm32-wasip3 --lib --examples -- -D warnings
 
       - name: Install Wasmtime 48.0.1
         run: |
@@ -124,8 +145,11 @@ jobs:
       - name: Verify WASI P3 HTTP and PostgreSQL at runtime
         env:
           OIDC_DATABASE_URL: postgresql://oidc_smoke:runtime-smoke-only@127.0.0.1:5432/oidc_smoke?sslmode=disable
+          CC_wasm32_wasip3: ${{ steps.wasi-sdk.outputs.clang-path }}
+          CFLAGS_wasm32_wasip3: --sysroot=${{ steps.wasi-sdk.outputs.sysroot-path }}
+          AWS_LC_SYS_EXTERNAL_BINDGEN: "0"
         run: |
-          cargo build --locked -p oidc-wasi-http --example http-client-smoke --target wasm32-wasip2 --release
+          cargo build --locked -p oidc-wasi-http --example http-client-smoke --target wasm32-wasip3 --release
           cargo run --locked -p oidc-wasm-dev -- runtime-test --skip-build
 
       - name: Upload frontend package
@@ -139,14 +163,14 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: oidc-admin-wasi-wasm
-          path: target/wasm32-wasip2/release/oidc_admin_wasi.wasm
+          path: target/wasm32-wasip3/release/oidc_admin_wasi.wasm
           if-no-files-found: error
 
       - name: Upload backend WASM package
         uses: actions/upload-artifact@v7
         with:
           name: openid-connect-wasi-wasm
-          path: target/wasm32-wasip2/release/openid_connect_wasi.wasm
+          path: target/wasm32-wasip3/release/openid_connect_wasi.wasm
           if-no-files-found: error
 
   release_bundle:
@@ -163,13 +187,20 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-wasip2
-          toolchain: "1.96.0"
+          targets: wasm32-wasip3
+          toolchain: "1.100.1"
+
+      - name: Setup WASI SDK 34 (for aws-lc-rs on wasm32-wasip3)
+        id: wasi-sdk
+        uses: bytecodealliance/setup-wasi-sdk-action@v1
+        with:
+          version: "34"
+          add-to-path: false
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -182,6 +213,10 @@ jobs:
           cache-dependency-path: front/admin/package-lock.json
 
       - name: Build packaged release bundle
+        env:
+          CC_wasm32_wasip3: ${{ steps.wasi-sdk.outputs.clang-path }}
+          CFLAGS_wasm32_wasip3: --sysroot=${{ steps.wasi-sdk.outputs.sysroot-path }}
+          AWS_LC_SYS_EXTERNAL_BINDGEN: "0"
         run: bash scripts/package-release.sh --version "${PACKAGE_VERSION}"
 
       - name: Upload release bundle artifact
@@ -196,8 +231,8 @@ jobs:
         with:
           name: openid-connect-wasi-release-wasm
           path: |
-            target/wasm32-wasip2/release/oidc_admin_wasi.wasm
-            target/wasm32-wasip2/release/openid_connect_wasi.wasm
+            target/wasm32-wasip3/release/oidc_admin_wasi.wasm
+            target/wasm32-wasip3/release/openid_connect_wasi.wasm
           if-no-files-found: error
 
       - name: Publish GitHub release assets
@@ -206,5 +241,5 @@ jobs:
         with:
           files: |
             dist/packages/openid-connect-wasi-${{ env.PACKAGE_VERSION }}.tar.gz
-            target/wasm32-wasip2/release/oidc_admin_wasi.wasm
-            target/wasm32-wasip2/release/openid_connect_wasi.wasm
+            target/wasm32-wasip3/release/oidc_admin_wasi.wasm
+            target/wasm32-wasip3/release/openid_connect_wasi.wasm

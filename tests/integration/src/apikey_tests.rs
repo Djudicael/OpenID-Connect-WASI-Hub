@@ -43,7 +43,7 @@ async fn seed_api_key(
         // Direct SQL update since the repo doesn't expose an update method.
         conn.execute_params(
             "UPDATE api_keys SET expires_at = $1 WHERE id = $2",
-            &[&exp, &api_key.id],
+            &[&oidc_repository::mapper::ts(exp), &api_key.id],
         )
         .await
         .expect("failed to update expires_at");

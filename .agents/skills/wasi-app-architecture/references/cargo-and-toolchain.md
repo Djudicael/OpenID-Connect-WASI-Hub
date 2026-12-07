@@ -2,7 +2,7 @@
 
 ## `rust-toolchain.toml`
 
-The channel is pinned (with `wasm32-wasip2`, `rustfmt`, `clippy`,
+The channel is pinned (with `wasm32-wasip3`, `rustfmt`, `clippy`,
 `llvm-tools-preview`). Keep `[workspace.package].rust-version` consistent with
 it, and bump it deliberately through the `update-dependencies` skill. Never
 silently build with a different toolchain.
@@ -15,12 +15,13 @@ silently build with a different toolchain.
 - WASI runtime entries:
 
 ```toml
-# Async / WASI (P3 async HTTP, clocks, and sockets on the wasm32-wasip2 target)
-wasip3 = { version = "0.8", features = ["http-compat"] }
+# Async / WASI (P3 async HTTP, clocks, and sockets on the wasm32-wasip3 target)
+wasip3 = { version = "0.11", features = ["http-compat"] }
 futures-concurrency = "7"
 
-# Database — always the latest release; 0.2.1+ uses P3 async sockets.
-wasi-pg-client = "0.2.1"
+# Database — always the latest release; 0.3.0+ uses native wasm32-wasip3 + PQC TLS (aws-lc-rs).
+wasi-pg-client = "0.3.0"
+jiff = "1"
 ```
 
 Before choosing a version, check the registry (`cargo info <crate>`). Never
@@ -45,14 +46,14 @@ getrandom = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal"] }
 axum = { workspace = true, features = ["tokio", "http1"] }
-wasi-pg-client = { workspace = true, features = ["tokio-transport", "uuid", "chrono", "serde-json"] }
+wasi-pg-client = { workspace = true, features = ["tokio-transport", "uuid", "jiff", "serde-json"] }
 reqwest = { workspace = true }
 ```
 
 Rules:
 
 - `wasi-pg-client` uses its P3 socket transport automatically on
-  `wasm32-wasip2`. **Only native builds add `tokio-transport`.** When you
+  `wasm32-wasip3`. **Only native builds add `tokio-transport`.** When you
   change its features, update the native and wasm declarations together.
 - `oidc-wasi-http` and `wasip3` are wasm-only dependencies.
 - Gate tooling crates (`rustainers`, `reqwest`, `tokio` with `process`, `nix`,
@@ -61,7 +62,11 @@ Rules:
 ## `.cargo/config.toml`
 
 ```toml
-[target.wasm32-wasip2]
+[env]
+# Use aws-lc-sys pregenerated bindings on wasm32-wasip3 (requires WASI SDK 34 C sysroot).
+AWS_LC_SYS_EXTERNAL_BINDGEN = { value = "0", force = false }
+
+[target.wasm32-wasip3]
 # HTTP cdylib components are started explicitly with `wasmtime serve`.
 runner = "wasmtime run -W component-model-async=y -S p3=y -S cli=y -S inherit-network=y -S inherit-env=y -S tcp=y -S allow-ip-name-lookup=y"
 ```

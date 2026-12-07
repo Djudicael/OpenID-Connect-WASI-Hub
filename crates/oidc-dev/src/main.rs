@@ -409,7 +409,7 @@ async fn cmd_wasm() -> Result<()> {
             "-p",
             "openid-connect-wasi",
             "--target",
-            "wasm32-wasip2",
+            "wasm32-wasip3",
             "--release",
         ])
         .stdout(Stdio::inherit())
@@ -446,7 +446,7 @@ async fn cmd_wasm() -> Result<()> {
     let dev_keys = oidc_oidc::tokens::keygen::generate_realm_keys(uuid::Uuid::nil())
         .map_err(|error| anyhow::anyhow!("failed to generate development signing keys: {error}"))?;
 
-    let wasm_path = "target/wasm32-wasip2/release/openid_connect_wasi.wasm";
+    let wasm_path = "target/wasm32-wasip3/release/openid_connect_wasi.wasm";
     info!("Starting WASM component via wasmtime on port {port}...");
 
     let mut cmd = Command::new("wasmtime");
@@ -468,13 +468,13 @@ async fn cmd_wasm() -> Result<()> {
         .arg("--wasi")
         .arg("inherit-env")
         .arg("--env")
-        .arg(format!("OIDC_DATABASE_URL={}", &db_url))
+        .arg(format!("OIDC_DATABASE_URL={db_url}"))
         .arg("--env")
         .arg(format!("OIDC_SERVER_PORT={}", port))
         .arg("--env")
         .arg(format!("OIDC_SERVER_BIND_ADDRESS={}", BIND_ADDRESS))
         .arg("--env")
-        .arg(format!("OIDC_ENCRYPTION_KEY={}", &encryption_key))
+        .arg(format!("OIDC_ENCRYPTION_KEY={encryption_key}"))
         .arg("--env")
         .arg(format!("OIDC_SIGNING_KEY={}", dev_keys.rsa_private_pem))
         .arg("--env")

@@ -7,7 +7,7 @@ description: Access PostgreSQL from the OpenID Connect WASI Hub (WASI 0.3 / P3 a
 
 The only database client is **`wasi-pg-client`**
 (https://github.com/Djudicael/pg_client). It speaks the Postgres wire protocol
-over WASI 0.3 (P3) async sockets on `wasm32-wasip2` and over tokio on native
+over WASI 0.3 (P3) async sockets on `wasm32-wasip3` and over tokio on native
 (`tokio-transport` feature). The same repository code compiles for both
 targets.
 
@@ -24,10 +24,10 @@ the Hub provides through `wasip3::exports::http::handler::Guest` (see
 
 ```toml
 [dependencies]
-wasi-pg-client = { workspace = true, features = ["uuid", "chrono", "serde-json"] }
+wasi-pg-client = { workspace = true, features = ["uuid", "jiff", "serde-json"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wasi-pg-client = { workspace = true, features = ["tokio-transport", "uuid", "chrono", "serde-json"] }
+wasi-pg-client = { workspace = true, features = ["tokio-transport", "uuid", "jiff", "serde-json"] }
 ```
 
 No async runtime crate is needed on wasm. For timeouts there, race the future
@@ -91,7 +91,7 @@ codes) must be atomic: a conditional `UPDATE … RETURNING` or a transaction.
 ## Row mapping
 
 - Map by index with the helpers in `mapper.rs` (`mapper::uuid(row, 0)`,
-  `mapper::opt_string`, `mapper::datetime`, `mapper::json_string_vec`, …).
+  `mapper::opt_string`, `mapper::datetime`, `mapper::ts` (bridges `chrono::DateTime<Utc>` <-> `jiff::Timestamp`), `mapper::json_string_vec`, …).
 - The `const …_COLUMNS` list sits directly above the repository and its order
   must match `map_row` indices. Update both together.
 - Rows map straight into `oidc_core::models` types. Handlers never see `Row`.

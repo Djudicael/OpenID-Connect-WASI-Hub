@@ -266,19 +266,18 @@ mod tests {
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::{SignatureEncoding, Signer};
     use rsa::traits::PublicKeyParts;
-    use rsa::{RsaPrivateKey, RsaPublicKey};
+    use rsa::{PrivateKey, PublicKey};
     use sha2::Sha256;
 
     use super::super::jwt_service::b64_encode;
 
     /// Helper: create an RSA key pair and return (JWKS JSON, RsaPrivateKey, kid).
-    fn make_rsa_jwks() -> (serde_json::Value, RsaPrivateKey, String) {
-        use rand::rngs::OsRng;
-        let mut rng = OsRng;
-        let private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let public_key = RsaPublicKey::from(&private_key);
-        let n = public_key.n().to_bytes_be();
-        let e = public_key.e().to_bytes_be();
+    fn make_rsa_jwks() -> (serde_json::Value, PrivateKey, String) {
+        let mut rng = rand::rng();
+        let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+        let public_key = PublicKey::from(&private_key);
+        let n = public_key.n_bytes();
+        let e = public_key.e_bytes();
         let kid = "test-rsa-key-1".to_string();
         let jwks = serde_json::json!({
             "keys": [{
@@ -314,7 +313,7 @@ mod tests {
     }
 
     /// Helper: sign a JWT with RS256.
-    fn sign_rs256_jwt(header_json: &str, claims_json: &str, private_key: &RsaPrivateKey) -> String {
+    fn sign_rs256_jwt(header_json: &str, claims_json: &str, private_key: &PrivateKey) -> String {
         let header_b64 = b64_encode(header_json.as_bytes());
         let claims_b64 = b64_encode(claims_json.as_bytes());
         let signing_input = format!("{}.{}", header_b64, claims_b64);

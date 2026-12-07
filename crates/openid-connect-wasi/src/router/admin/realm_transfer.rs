@@ -85,7 +85,7 @@ fn seal(snapshot: &Snapshot, password: &str, realm_name: &str) -> Result<RealmAr
     let key = derive_archive_key(password, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext.as_slice())
+        .encrypt(&Nonce::from(nonce), plaintext.as_slice())
         .map_err(|e| e.to_string())?;
     Ok(RealmArchive {
         format: ARCHIVE_FORMAT.into(),
@@ -118,10 +118,13 @@ fn open(archive: &RealmArchive, password: &str) -> Result<Snapshot, String> {
     if salt.len() != 16 || nonce.len() != 12 {
         return Err("Invalid archive encryption parameters".into());
     }
+    let nonce_arr: [u8; 12] = nonce
+        .try_into()
+        .map_err(|_| "Invalid archive encryption parameters")?;
     let key = derive_archive_key(password, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let plaintext = cipher
-        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice())
+        .decrypt(&Nonce::from(nonce_arr), ciphertext.as_slice())
         .map_err(|_| "The password is incorrect or the archive was modified")?;
     let snapshot: Snapshot =
         serde_json::from_slice(&plaintext).map_err(|_| "The archive content is invalid")?;

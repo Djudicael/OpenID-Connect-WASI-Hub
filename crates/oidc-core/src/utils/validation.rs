@@ -42,11 +42,7 @@ pub fn is_valid_email(email: &str) -> bool {
     }
     // TLD must be at least 2 characters
     let tld = domain.rsplit('.').next().unwrap_or("");
-    if tld.len() < 2 {
-        return false;
-    }
-
-    true
+    tld.len() >= 2
 }
 
 /// Returns `true` when `password` satisfies minimum strength requirements:

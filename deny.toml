@@ -6,7 +6,7 @@ unmaintained = "workspace"
 unsound = "workspace"
 yanked = "warn"
 ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "The workspace still depends on the rsa crate for RS256/JWE flows, and RustSec currently offers no patched release. Keep auditing this until the dependency can be replaced or upstream ships a fix." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; PostgreSQL timestamps already bridge to jiff at the oidc-repository boundary, and migrating the remaining chrono usages across the workspace to jiff is tracked as a dedicated follow-up." },
 ]
 
 [licenses]
@@ -22,18 +22,21 @@ allow = [
 ]
 confidence-threshold = 0.8
 exceptions = [
-    { crate = "ring", allow = ["ISC", "OpenSSL"] },
-    { crate = "rustls-webpki", allow = ["ISC"] },
+    { crate = "aws-lc-sys", allow = [
+        "ISC",
+        "OpenSSL",
+    ] },
+    { crate = "rustls-webpki", allow = [
+        "ISC",
+    ] },
 ]
-
-[[licenses.clarify]]
-crate = "ring"
-expression = "ISC AND MIT AND OpenSSL"
-license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+deny = [
+    { crate = "ring", reason = "ring lacks post-quantum cryptography support; use aws-lc-rs with rustls prefer-post-quantum instead" },
+]
 
 [bans.workspace-dependencies]
 unused = "allow"

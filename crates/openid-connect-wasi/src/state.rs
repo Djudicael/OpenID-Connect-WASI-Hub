@@ -33,7 +33,7 @@ fn validate_encryption_key_hex(value: &str) {
         );
     }
 
-    for pair in value.as_bytes().chunks_exact(2) {
+    for pair in value.as_bytes().as_chunks::<2>().0 {
         let pair_str = std::str::from_utf8(pair).expect("hex input should remain valid UTF-8");
         u8::from_str_radix(pair_str, 16).unwrap_or_else(|e| {
             panic!(
@@ -102,10 +102,10 @@ impl AppState {
         let mut nonce_bytes = [0u8; 12];
         getrandom::fill(&mut nonce_bytes)
             .map_err(|e| oidc_core::OidcError::Internal(format!("getrandom failed: {e}")))?;
-        let nonce = Nonce::from_slice(&nonce_bytes);
+        let nonce = Nonce::from(nonce_bytes);
 
         let ciphertext = cipher
-            .encrypt(nonce, plaintext)
+            .encrypt(&nonce, plaintext)
             .map_err(|e| oidc_core::OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
 
         let mut result = Vec::with_capacity(12 + ciphertext.len());
@@ -140,10 +140,13 @@ impl AppState {
         let key_bytes = self.decode_encryption_key()?;
         let cipher = Aes256Gcm::new_from_slice(&key_bytes)
             .map_err(|e| oidc_core::OidcError::Internal(format!("AES key error: {e}")))?;
-        let nonce = Nonce::from_slice(nonce_bytes);
+        let nonce_arr: [u8; 12] = nonce_bytes
+            .try_into()
+            .map_err(|_| oidc_core::OidcError::Internal("Invalid nonce length".into()))?;
+        let nonce = Nonce::from(nonce_arr);
 
         let decrypted = cipher
-            .decrypt(nonce, ct_and_tag)
+            .decrypt(&nonce, ct_and_tag)
             .map_err(|e| oidc_core::OidcError::Internal(format!("Decryption error: {e}")))?;
 
         Ok(decrypted)

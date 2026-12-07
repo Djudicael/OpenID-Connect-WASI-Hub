@@ -1,9 +1,8 @@
 use crate::errors::OidcError;
 use argon2::{
     Argon2,
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
-use rand::rngs::OsRng;
 
 /// Abstract password/API-key hasher.
 pub trait Hasher: Send + Sync {
@@ -37,9 +36,8 @@ impl Argon2idHasher {
 
 impl Hasher for Argon2idHasher {
     fn hash(&self, plaintext: &str) -> Result<String, OidcError> {
-        let salt = SaltString::generate(&mut OsRng);
         self.inner
-            .hash_password(plaintext.as_bytes(), &salt)
+            .hash_password(plaintext.as_bytes())
             .map(|h| h.to_string())
             .map_err(|e| OidcError::Internal(format!("hashing failed: {e}")))
     }

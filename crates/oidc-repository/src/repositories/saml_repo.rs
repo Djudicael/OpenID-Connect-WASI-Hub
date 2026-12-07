@@ -34,7 +34,7 @@ impl SamlRepo {
         conn: &mut Connection,
         key: &SamlRealmKey,
     ) -> Result<(), OidcError> {
-        conn.execute_params("INSERT INTO saml_realm_keys (realm_id, private_key_encrypted, certificate_pem, created_at, updated_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (realm_id) DO NOTHING", &[&key.realm_id,&key.private_key_encrypted,&key.certificate_pem,&key.created_at,&key.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO saml_realm_keys (realm_id, private_key_encrypted, certificate_pem, created_at, updated_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (realm_id) DO NOTHING", &[&key.realm_id,&key.private_key_encrypted,&key.certificate_pem,&mapper::ts(key.created_at),&mapper::ts(key.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 
@@ -61,7 +61,7 @@ impl SamlRepo {
         conn: &mut Connection,
         sp: &SamlServiceProvider,
     ) -> Result<(), OidcError> {
-        conn.execute_params("INSERT INTO saml_service_providers (id,realm_id,name,entity_id,metadata_xml,enabled,require_signed_requests,sign_responses,sign_assertions,encrypt_assertions,attribute_mapping,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)", &[&sp.id,&sp.realm_id,&sp.name,&sp.entity_id,&sp.metadata_xml,&sp.enabled,&sp.require_signed_requests,&sp.sign_responses,&sp.sign_assertions,&sp.encrypt_assertions,&sp.attribute_mapping,&sp.created_at,&sp.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO saml_service_providers (id,realm_id,name,entity_id,metadata_xml,enabled,require_signed_requests,sign_responses,sign_assertions,encrypt_assertions,attribute_mapping,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)", &[&sp.id,&sp.realm_id,&sp.name,&sp.entity_id,&sp.metadata_xml,&sp.enabled,&sp.require_signed_requests,&sp.sign_responses,&sp.sign_assertions,&sp.encrypt_assertions,&sp.attribute_mapping,&mapper::ts(sp.created_at),&mapper::ts(sp.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 
@@ -92,7 +92,7 @@ impl SamlRepo {
         conn: &mut Connection,
         p: &SamlPendingRequest,
     ) -> Result<(), OidcError> {
-        conn.execute_params("INSERT INTO saml_pending_requests (id,token_hash,realm_id,service_provider_id,identity_provider_id,purpose,wire_payload,binding,relay_state,tracker,return_to,expires_at,used,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)", &[&p.id,&p.token_hash,&p.realm_id,&p.service_provider_id,&p.identity_provider_id,&p.purpose,&p.wire_payload,&p.binding,&p.relay_state,&p.tracker,&p.return_to,&p.expires_at,&p.used,&p.created_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO saml_pending_requests (id,token_hash,realm_id,service_provider_id,identity_provider_id,purpose,wire_payload,binding,relay_state,tracker,return_to,expires_at,used,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)", &[&p.id,&p.token_hash,&p.realm_id,&p.service_provider_id,&p.identity_provider_id,&p.purpose,&p.wire_payload,&p.binding,&p.relay_state,&p.tracker,&p.return_to,&mapper::ts(p.expires_at),&p.used,&mapper::ts(p.created_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 
@@ -131,7 +131,7 @@ impl SamlRepo {
         assertion_id: &str,
         expires_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, OidcError> {
-        let count=conn.execute_params("INSERT INTO saml_assertion_replays(assertion_id,realm_id,expires_at) VALUES($1,$2,$3) ON CONFLICT(realm_id,assertion_id) DO NOTHING", &[&assertion_id,&realm_id,&expires_at]).await.map_err(mapper::pg_err)?;
+        let count=conn.execute_params("INSERT INTO saml_assertion_replays(assertion_id,realm_id,expires_at) VALUES($1,$2,$3) ON CONFLICT(realm_id,assertion_id) DO NOTHING", &[&assertion_id,&realm_id,&mapper::ts(expires_at)]).await.map_err(mapper::pg_err)?;
         Ok(count == 1)
     }
 

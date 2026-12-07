@@ -1,6 +1,6 @@
 ---
 name: update-dependencies
-description: Safely discover, update, and validate Rust Cargo and npm frontend dependencies in the OpenID Connect WASI Hub. Use for dependency bumps, Rust toolchain or MSRV upgrades, Cargo.lock or package-lock.json refreshes, wasi-pg-client upgrades, npm audit follow-up, and compatibility checks across native and wasm32-wasip2 targets.
+description: Safely discover, update, and validate Rust Cargo and npm frontend dependencies in the OpenID Connect WASI Hub. Use for dependency bumps, Rust toolchain or MSRV upgrades, Cargo.lock or package-lock.json refreshes, wasi-pg-client upgrades, npm audit follow-up, and compatibility checks across native and wasm32-wasip3 targets.
 ---
 
 # Update dependencies
@@ -31,7 +31,7 @@ description: Safely discover, update, and validate Rust Cargo and npm frontend d
 Run Rust validation in WSL, not Windows PowerShell. Convert the repository path with `wslpath` when needed.
 
 1. Run `cargo test --workspace` in WSL.
-2. Run `cargo build -p openid-connect-wasi --target wasm32-wasip2 --release` in WSL. Do not add native-only crates to the WASM build.
+2. Run `cargo build -p openid-connect-wasi --target wasm32-wasip3 --release` in WSL. Do not add native-only crates to the WASM build.
 3. In `front/admin/`, run `npm run build` and the relevant Playwright tests. If browsers or external services are unavailable, state exactly what was not run.
 4. Inspect `git diff --check`, dependency manifest diffs, and `git status --short` before reporting completion.
 

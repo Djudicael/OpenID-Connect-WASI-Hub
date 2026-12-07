@@ -59,7 +59,7 @@ Full deployment pipeline: build → backup → migrate → deploy → verify.
 ./scripts/deploy.sh
 
 # Deploy pre-built artifact
-./scripts/deploy.sh --wasm-path ./target/wasm32-wasip2/release/openid_connect_wasi.wasm
+./scripts/deploy.sh --wasm-path ./target/wasm32-wasip3/release/openid_connect_wasi.wasm
 
 # Deploy without build or migrations
 ./scripts/deploy.sh --skip-build --skip-migrate
@@ -70,7 +70,7 @@ Full deployment pipeline: build → backup → migrate → deploy → verify.
 
 ### What It Does
 
-1. **Build** — `cargo build -p openid-connect-wasi --target wasm32-wasip2 --release`
+1. **Build** — `cargo build -p openid-connect-wasi --target wasm32-wasip3 --release`
 2. **Backup** — Copies current WASM to `wasm/versions/` with timestamp
 3. **Migrate** — Runs `cargo run -p oidc-migrate -- migrate`
 4. **Deploy** — Copies new WASM to active location

@@ -112,8 +112,8 @@ impl OrganizationRepo {
                 &organization.attributes,
                 &mapper::to_json_value_vec(&organization.claim_attribute_names),
                 &organization.redirect_url,
-                &organization.created_at,
-                &organization.updated_at,
+                &mapper::ts(organization.created_at),
+                &mapper::ts(organization.updated_at),
             ],
         )
         .await
@@ -250,7 +250,7 @@ impl OrganizationRepo {
                 &membership.organization_id,
                 &membership.user_id,
                 &kind,
-                &membership.joined_at,
+                &mapper::ts(membership.joined_at),
             ],
         )
         .await
@@ -572,8 +572,8 @@ impl OrganizationRepo {
                 &invitation.last_name,
                 &invitation.token_hash,
                 &invitation.invited_by,
-                &invitation.expires_at,
-                &invitation.created_at,
+                &mapper::ts(invitation.expires_at),
+                &mapper::ts(invitation.created_at),
             ],
         )
         .await

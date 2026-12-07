@@ -31,8 +31,8 @@ impl PasswordResetTokenRepo {
                 &entity.realm_id,
                 &entity.token_hash,
                 &entity.used,
-                &entity.expires_at,
-                &entity.created_at,
+                &mapper::ts(entity.expires_at),
+                &mapper::ts(entity.created_at),
             ],
         )
         .await

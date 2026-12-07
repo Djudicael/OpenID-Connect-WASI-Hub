@@ -23,7 +23,12 @@ async-trait = { workspace = true }
 wasi-pg-client = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wasi-pg-client = { workspace = true, features = ["tokio-transport", "uuid", "chrono", "serde-json"] }
+wasi-pg-client = { workspace = true, features = [
+    "tokio-transport",
+    "uuid",
+    "jiff",
+    "serde-json",
+] }
 
 [dev-dependencies]
 tokio = { workspace = true }

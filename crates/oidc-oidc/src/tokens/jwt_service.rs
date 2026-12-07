@@ -5,7 +5,7 @@ use oidc_core::traits::Clock;
 use oidc_core::traits::token_service::{AccessTokenExtraClaims, IdTokenExtraClaims, TokenService};
 use oidc_core::utils::generate_opaque_token;
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey, PublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::sync::Arc;
@@ -230,7 +230,7 @@ pub struct Jwks {
 /// Pure-Rust JWT token service using RS256 and EdDSA (WASM-compatible).
 pub struct JwtTokenService {
     issuer: String,
-    rsa_private_key: RsaPrivateKey,
+    rsa_private_key: PrivateKey,
     rsa_kid: String,
     ed_signing_key: SigningKey,
     ed_kid: String,
@@ -355,7 +355,7 @@ impl JwtTokenService {
         let issuer = issuer.into();
 
         use rsa::pkcs1::DecodeRsaPrivateKey;
-        let rsa_private_key = RsaPrivateKey::from_pkcs1_pem(rsa_private_pem)
+        let rsa_private_key = PrivateKey::from_pkcs1_pem(rsa_private_pem)
             .map_err(|e| OidcError::Internal(format!("invalid RSA PEM: {e}")))?;
 
         use pkcs8::DecodePrivateKey;
@@ -416,10 +416,10 @@ impl JwtTokenService {
 
     /// Build a JWKS document from the public keys (RSA + Ed25519).
     pub fn jwks(&self) -> Result<Jwks, OidcError> {
-        let public_key = RsaPublicKey::from(&self.rsa_private_key);
+        let public_key = PublicKey::from(&self.rsa_private_key);
 
-        let n = b64_encode(&public_key.n().to_bytes_be());
-        let e = b64_encode(&public_key.e().to_bytes_be());
+        let n = b64_encode(&public_key.n_bytes());
+        let e = b64_encode(&public_key.e_bytes());
 
         let rsa_jwk = Jwk::Rsa {
             kty: "RSA".to_string(),
@@ -574,7 +574,7 @@ impl JwtTokenService {
         use rsa::pkcs1v15::{Signature, VerifyingKey};
         use rsa::signature::Verifier;
 
-        let public_key = RsaPublicKey::from(&self.rsa_private_key);
+        let public_key = PublicKey::from(&self.rsa_private_key);
         let verifying_key = VerifyingKey::<Sha256>::new(public_key);
 
         let sig = Signature::try_from(signature)
@@ -787,15 +787,18 @@ pub fn find_jwk_in_jwks(
 }
 
 /// Reconstruct an RSA public key from JWK `n` and `e` (base64url-encoded big-endian integers).
-fn reconstruct_rsa_public_key(n_b64: &str, e_b64: &str) -> Result<RsaPublicKey, OidcError> {
-    use rsa::BigUint;
+fn reconstruct_rsa_public_key(n_b64: &str, e_b64: &str) -> Result<PublicKey, OidcError> {
+    use rsa::BoxedUint;
     let n_bytes =
         b64_decode(n_b64).map_err(|_| OidcError::InvalidClientAssertion("invalid RSA n".into()))?;
     let e_bytes =
         b64_decode(e_b64).map_err(|_| OidcError::InvalidClientAssertion("invalid RSA e".into()))?;
-    let n = BigUint::from_bytes_be(&n_bytes);
-    let e = BigUint::from_bytes_be(&e_bytes);
-    RsaPublicKey::new(n, e)
+    if n_bytes.is_empty() || e_bytes.is_empty() {
+        return Err(OidcError::InvalidClientAssertion("invalid RSA key".into()));
+    }
+    let n = BoxedUint::from_be_slice_vartime(&n_bytes);
+    let e = BoxedUint::from_be_slice_vartime(&e_bytes);
+    PublicKey::new(n, e)
         .map_err(|e| OidcError::InvalidClientAssertion(format!("invalid RSA key: {e}")))
 }
 
@@ -878,7 +881,7 @@ pub fn verify_hmac_signature(
     secret: &[u8],
     alg: &str,
 ) -> Result<(), OidcError> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::{Sha256, Sha384, Sha512};
     use subtle::ConstantTimeEq;
 
@@ -1012,7 +1015,7 @@ fn configured_access_token_algorithm() -> Result<Algorithm, OidcError> {
     }
 }
 
-fn load_rsa_key(pem_override: Option<&str>) -> Result<(RsaPrivateKey, String), OidcError> {
+fn load_rsa_key(pem_override: Option<&str>) -> Result<(PrivateKey, String), OidcError> {
     let pem = match pem_override {
         Some(p) => p.to_string(),
         None => std::env::var("OIDC_SIGNING_KEY").map_err(|_| {
@@ -1024,7 +1027,7 @@ fn load_rsa_key(pem_override: Option<&str>) -> Result<(RsaPrivateKey, String), O
         })?,
     };
     use rsa::pkcs1::DecodeRsaPrivateKey;
-    let key = RsaPrivateKey::from_pkcs1_pem(&pem)
+    let key = PrivateKey::from_pkcs1_pem(&pem)
         .map_err(|e| OidcError::Internal(format!("invalid OIDC_SIGNING_KEY PEM: {e}")))?;
     let kid = std::env::var("OIDC_SIGNING_KID").unwrap_or_else(|_| "key-1".to_string());
     Ok((key, kid))
@@ -1277,8 +1280,6 @@ pub fn b64_decode(data: &str) -> Result<Vec<u8>, base64::DecodeError> {
 mod tests {
     use super::*;
     use base64::Engine;
-    use rand::RngCore;
-    use rand::rngs::OsRng;
 
     /// Generate RSA + Ed25519 test keys once and set env vars.
     fn test_token_service() -> JwtTokenService {
@@ -1286,15 +1287,15 @@ mod tests {
         static KEYS: OnceLock<()> = OnceLock::new();
         KEYS.get_or_init(|| {
             // RSA
-            let rsa_key = RsaPrivateKey::new(&mut OsRng, 2048).expect("failed to generate RSA key");
+            let rsa_key =
+                PrivateKey::new(&mut rand::rng(), 2048).expect("failed to generate RSA key");
             use rsa::pkcs1::EncodeRsaPrivateKey;
             let rsa_pem: String = rsa_key
                 .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
                 .expect("failed to serialize RSA key")
                 .to_string();
             // Ed25519
-            let mut secret_bytes = [0u8; 32];
-            OsRng.fill_bytes(&mut secret_bytes);
+            let secret_bytes: [u8; 32] = rand::random();
             let ed_key = SigningKey::from_bytes(&secret_bytes);
             use pkcs8::EncodePrivateKey;
             let ed_pem: String = ed_key
@@ -1961,17 +1962,16 @@ mod tests {
 
     #[test]
     fn test_verify_client_assertion_rsa_roundtrip() {
-        use rand::rngs::OsRng;
         use rsa::pkcs1v15::SigningKey as RsaSigningKey;
         use rsa::signature::{SignatureEncoding, Signer as RsaSigner};
         let now = chrono::Utc::now().timestamp();
 
         // 1. Generate a client RSA key pair
-        let mut rng = OsRng;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let rsa_public_key = RsaPublicKey::from(&rsa_private_key);
-        let n = b64_encode(&rsa_public_key.n().to_bytes_be());
-        let e = b64_encode(&rsa_public_key.e().to_bytes_be());
+        let mut rng = rand::rng();
+        let rsa_private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_public_key = PublicKey::from(&rsa_private_key);
+        let n = b64_encode(&rsa_public_key.n_bytes());
+        let e = b64_encode(&rsa_public_key.e_bytes());
 
         // 2. Build the JWKS
         let jwks = serde_json::json!({
@@ -2111,7 +2111,7 @@ mod tests {
 
     /// Helper: create a properly signed HMAC JWT for testing.
     fn make_hmac_jwt(alg: &str, secret: &str, claims: &serde_json::Value) -> String {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::{Sha256, Sha384, Sha512};
 
         type HmacSha256 = Hmac<Sha256>;
@@ -2147,7 +2147,7 @@ mod tests {
 
     #[test]
     fn test_verify_hmac_signature_hs256_valid() {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         type HmacSha256 = Hmac<Sha256>;
@@ -2163,7 +2163,7 @@ mod tests {
 
     #[test]
     fn test_verify_hmac_signature_hs384_valid() {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha384;
 
         type HmacSha384 = Hmac<Sha384>;
@@ -2179,7 +2179,7 @@ mod tests {
 
     #[test]
     fn test_verify_hmac_signature_hs512_valid() {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha512;
 
         type HmacSha512 = Hmac<Sha512>;
@@ -2195,7 +2195,7 @@ mod tests {
 
     #[test]
     fn test_verify_hmac_signature_wrong_secret() {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         type HmacSha256 = Hmac<Sha256>;
@@ -2213,7 +2213,7 @@ mod tests {
 
     #[test]
     fn test_verify_hmac_signature_wrong_signing_input() {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         type HmacSha256 = Hmac<Sha256>;

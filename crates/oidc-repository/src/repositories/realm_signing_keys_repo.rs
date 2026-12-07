@@ -50,8 +50,8 @@ impl RealmSigningKeysRepo {
                 &entity.ed25519_private_pem,
                 &entity.ed25519_kid,
                 &entity.ed25519_public_x,
-                &entity.created_at,
-                &entity.updated_at,
+                &mapper::ts(entity.created_at),
+                &mapper::ts(entity.updated_at),
             ],
         )
         .await
@@ -87,7 +87,7 @@ impl RealmSigningKeysRepo {
                 &entity.ed25519_private_pem,
                 &entity.ed25519_kid,
                 &entity.ed25519_public_x,
-                &entity.updated_at,
+                &mapper::ts(entity.updated_at),
                 &entity.realm_id,
             ],
         )

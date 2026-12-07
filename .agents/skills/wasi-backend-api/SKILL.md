@@ -198,7 +198,7 @@ host.
 
 ## Done when
 
-- `cargo build -p openid-connect-wasi --target wasm32-wasip2 --release`
+- `cargo build -p openid-connect-wasi --target wasm32-wasip3 --release`
   passes.
 - An integration test in `tests/integration` exercises the new route through
   `app_router_with_config(...)` (see `wasi-testing`).
