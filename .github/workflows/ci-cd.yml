@@ -182,6 +182,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
     env:
       PACKAGE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('manual-{0}', github.run_number) }}
 
@@ -219,6 +220,14 @@ jobs:
           AWS_LC_SYS_EXTERNAL_BINDGEN: "0"
         run: bash scripts/package-release.sh --version "${PACKAGE_VERSION}"
 
+      - name: Generate top-level release checksums
+        run: |
+          {
+            (cd dist/packages && sha256sum "openid-connect-wasi-${PACKAGE_VERSION}.tar.gz")
+            (cd target/wasm32-wasip3/release && sha256sum oidc_admin_wasi.wasm openid_connect_wasi.wasm)
+          } > dist/packages/SHA256SUMS.txt
+          cat dist/packages/SHA256SUMS.txt
+
       - name: Upload release bundle artifact
         uses: actions/upload-artifact@v7
         with:
@@ -241,5 +250,58 @@ jobs:
         with:
           files: |
             dist/packages/openid-connect-wasi-${{ env.PACKAGE_VERSION }}.tar.gz
+            dist/packages/SHA256SUMS.txt
             target/wasm32-wasip3/release/oidc_admin_wasi.wasm
             target/wasm32-wasip3/release/openid_connect_wasi.wasm
+
+      - name: Install wkg 0.16.3
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://github.com/bytecodealliance/wasm-pkg-tools/releases/download/v0.16.3/wkg-x86_64-unknown-linux-gnu -o "$HOME/.local/bin/wkg"
+          echo "6ab856bc447325e3ced12708af76357f31f8d4222208e2ae27371233dcb3a5f1  $HOME/.local/bin/wkg" | sha256sum --check
+          chmod +x "$HOME/.local/bin/wkg"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Publish WASI components to GitHub Container Registry (GHCR)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          WKG_OCI_USERNAME: ${{ github.actor }}
+          WKG_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_FULL: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          OWNER=$(printf '%s' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')
+          SOURCE_URL="https://github.com/${REPO_FULL}"
+
+          TAGS=("${PACKAGE_VERSION}")
+          if [[ "${PACKAGE_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            TAGS+=("${PACKAGE_VERSION#v}" "latest")
+          fi
+
+          push_component() {
+            local name="$1"
+            local file="$2"
+            local desc="$3"
+            for tag in "${TAGS[@]}"; do
+              echo "Pushing ghcr.io/${OWNER}/${name}:${tag}..."
+              wkg oci push \
+                --annotation "org.opencontainers.image.source=${SOURCE_URL}" \
+                --annotation "org.opencontainers.image.revision=${COMMIT_SHA}" \
+                --annotation "org.opencontainers.image.version=${PACKAGE_VERSION}" \
+                --annotation "org.opencontainers.image.description=${desc}" \
+                "ghcr.io/${OWNER}/${name}:${tag}" \
+                "${file}"
+            done
+          }
+
+          push_component \
+            "openid-connect-wasi" \
+            "target/wasm32-wasip3/release/openid_connect_wasi.wasm" \
+            "OpenID Connect WASI Hub (WASI 0.3 / wasm32-wasip3 backend component)"
+
+          push_component \
+            "oidc-admin-wasi" \
+            "target/wasm32-wasip3/release/oidc_admin_wasi.wasm" \
+            "OpenID Connect WASI Hub Admin UI (WASI 0.3 / wasm32-wasip3 component)"
