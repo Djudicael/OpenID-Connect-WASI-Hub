@@ -8,13 +8,13 @@ test.describe('Clients CRUD', () => {
 
   test('can navigate to clients page', async ({ page }) => {
     // Click the "Clients" link in the sidebar
-    await page.locator('.sidebar-nav >> text=Clients').click();
+    await page.locator('.sidebar-nav').getByRole('link', { name: 'Clients', exact: true }).click();
 
     // URL should be /clients
     await expect(page).toHaveURL('/clients');
 
     // Page heading should contain "Clients"
-    await expect(page.locator('text=Clients')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Clients' })).toBeVisible();
   });
 
   test('can list clients with admin-ui', async ({ page }) => {
@@ -29,24 +29,20 @@ test.describe('Clients CRUD', () => {
 
   test('can create a client', async ({ page }) => {
     await page.goto('/clients');
+    await expect(page.locator('c-table')).toBeVisible({ timeout: 10000 });
 
     // Click the "+ Add Client" button in the page actions slot
-    await page.locator('text=Add Client').click();
+    await page.locator('c-button:has-text("Add Client")').first().click();
 
     // The modal should open — wait for the "Create Client" title
-    await expect(page.locator('text=Create Client')).toBeVisible({ timeout: 5000 });
-
-    // Fill in the required fields — inputs use class="field-input" inside shadow DOM
-    // Realm ID
-    const realmIdInput = page.locator('.field-input[placeholder="Enter realm UUID"]');
-    await realmIdInput.fill('00000000-0000-0000-0000-000000000000');
+    await expect(page.locator('[role="dialog"][aria-label="Create Client"]')).toBeVisible({ timeout: 5000 });
 
     // Client ID is required
     const clientIdInput = page.locator('.field-input[placeholder="e.g. my-web-app"]');
     await clientIdInput.fill('e2e-test-client');
 
     // Name is required
-    const nameInput = page.locator('.field-input[placeholder="e.g. My Web Application"]');
+    const nameInput = page.locator('.field-input[placeholder="e.g. My Web App"]');
     await nameInput.fill('E2E Test Client');
 
     // Redirect URIs (textarea)
@@ -54,13 +50,13 @@ test.describe('Clients CRUD', () => {
     await redirectUrisInput.fill('http://localhost:3000/callback');
 
     // Submit the form by clicking the "Create" button in the modal footer
-    await page.locator('c-modal >> text=Create').last().click();
+    await page.locator('c-modal[title="Create Client"] c-button:has-text("Create")').click();
 
     // The modal should close and the new client should appear in the list
-    await expect(page.locator('text=e2e-test-client')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('tr:has-text("e2e-test-client")')).toBeVisible({ timeout: 10000 });
 
     // A success toast should appear
-    await expect(page.locator('text=Client created successfully')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('text=Client created')).toBeVisible({ timeout: 5000 });
   });
 
   test('can search clients', async ({ page }) => {
@@ -103,23 +99,16 @@ test.describe('Clients CRUD', () => {
     await expect(page.locator('c-table')).toBeVisible({ timeout: 10000 });
 
     // Find the "e2e-test-client" row and click its "Delete" button
-    const e2eClientRow = page.locator('text=e2e-test-client').first();
+    const e2eClientRow = page.locator('tr:has-text("e2e-test-client")');
     if (await e2eClientRow.isVisible({ timeout: 3000 }).catch(() => false)) {
-      // Accept the confirm() dialog
-      page.on('dialog', async (dialog) => {
-        await dialog.accept();
-      });
+      await e2eClientRow.locator('c-button:has-text("Delete")').click();
 
-      // Click the Delete button — need to find it near the e2e client row
-      const deleteBtns = page.locator('c-button:has-text("Delete")');
-      const count = await deleteBtns.count();
+      const confirmDialog = page.locator('[role="dialog"][aria-label="Delete Client"]');
+      await expect(confirmDialog).toBeVisible({ timeout: 5000 });
+      await page.locator('c-modal[title="Delete Client"] c-button:has-text("Confirm")').click();
 
-      if (count > 0) {
-        await deleteBtns.last().click();
-
-        // A success toast should appear
-        await expect(page.locator('text=Client deleted')).toBeVisible({ timeout: 10000 });
-      }
+      // A success toast should appear
+      await expect(page.locator('text=Client deleted')).toBeVisible({ timeout: 10000 });
     }
   });
 });

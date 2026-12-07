@@ -14,7 +14,7 @@ test.describe('API Keys page', () => {
     await expect(page).toHaveURL('/api-keys');
 
     // Page heading should contain "API Keys"
-    const heading = page.locator('text=API Keys');
+    const heading = page.getByRole('heading', { name: 'API Keys' });
     await expect(heading).toBeVisible();
   });
 

@@ -30,7 +30,7 @@ test.describe('Auth state', () => {
     await expect(page).toHaveURL('/', { timeout: 10000 });
 
     // Dashboard content should still be visible
-    const dashboardHeading = page.locator('text=Dashboard');
+    const dashboardHeading = page.getByRole('heading', { name: 'Dashboard' });
     await expect(dashboardHeading).toBeVisible();
   });
 });
