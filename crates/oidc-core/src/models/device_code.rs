@@ -22,7 +22,7 @@ pub struct DeviceCode {
     /// Full URL including the user_code for convenience.
     pub verification_uri_complete: Option<String>,
     /// When the device code expires.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
     /// Minimum polling interval in seconds (default 5).
     pub interval: i32,
     /// Whether the device code has been exchanged for tokens.
@@ -34,5 +34,5 @@ pub struct DeviceCode {
     /// Requested scopes.
     pub scope: Vec<String>,
     /// When the device code was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }

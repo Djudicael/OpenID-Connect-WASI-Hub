@@ -3,7 +3,7 @@
 //! The test harness (see `crate::harness`) spawns a single `podman`
 //! container before the first test and reuses it for the entire run.
 
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::models::audit_event::{ActorType, AuditEvent};
 use oidc_core::models::auth_code::CodeChallengeMethod;
 use oidc_core::models::signing_key::{Algorithm, SigningKey};
@@ -49,8 +49,8 @@ async fn test_organization_managed_member_lifecycle_and_claim_configuration() {
         attributes: serde_json::json!({"plan": "enterprise", "internal": "private"}),
         claim_attribute_names: vec!["plan".into()],
         redirect_url: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     OrganizationRepo
         .create(&mut conn, &organization)
@@ -81,7 +81,7 @@ async fn test_organization_managed_member_lifecycle_and_claim_configuration() {
                     organization_id: organization.id,
                     user_id,
                     kind,
-                    joined_at: Utc::now(),
+                    joined_at: Timestamp::now(),
                 },
             )
             .await
@@ -158,7 +158,7 @@ async fn test_organization_managed_member_lifecycle_and_claim_configuration() {
                     organization_id: organization.id,
                     user_id,
                     kind,
-                    joined_at: Utc::now(),
+                    joined_at: Timestamp::now(),
                 },
             )
             .await
@@ -198,8 +198,8 @@ async fn test_organization_name_is_unique_within_realm() {
         attributes: serde_json::json!({}),
         claim_attribute_names: vec![],
         redirect_url: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     OrganizationRepo.create(&mut conn, &base).await.unwrap();
     let mut duplicate_name = base.clone();
@@ -277,7 +277,7 @@ fn test_user(realm_id: Uuid, email: &str) -> User {
         attributes: serde_json::Value::Object(serde_json::Map::new()),
         enabled: true,
         deleted_at: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     }
 }
 
@@ -397,7 +397,7 @@ async fn test_user_crud_and_soft_delete() {
         attributes: serde_json::Value::Object(serde_json::Map::new()),
         enabled: true,
         deleted_at: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
 
     repo.create(&mut conn, &user).await.unwrap();
@@ -529,7 +529,7 @@ async fn test_session_crud() {
     let client = test_client(realm.id, "session-client", "Session Client");
     client_repo.create(&mut conn, &client).await.unwrap();
 
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let repo = SessionRepo;
     let session = Session {
         id: Uuid::new_v4(),
@@ -545,8 +545,8 @@ async fn test_session_crud() {
         id_token_jti: Some("jti123".to_string()),
         scope: vec!["openid".to_string(), "profile".to_string()],
         revoked: false,
-        expires_at: now + chrono::Duration::hours(1),
-        refresh_expires_at: Some(now + chrono::Duration::days(30)),
+        expires_at: now + jiff::SignedDuration::from_hours(1),
+        refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((30) * 24)),
         offline_session: false,
         offline_max_expires_at: None,
         created_at: now,
@@ -614,7 +614,7 @@ async fn test_api_key_crud() {
         request_count: 0,
         expires_at: None,
         last_used_at: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
         created_by: None,
         rotated_at: None,
     };
@@ -712,7 +712,7 @@ async fn test_auth_code_crud() {
         auth_acr: Some("urn:oidc-hub:acr:bronze".to_string()),
         auth_amr: vec!["pwd".to_string()],
         claims_locales: vec![],
-        expires_at: Utc::now() + chrono::Duration::minutes(10),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_mins(10),
         response_mode: None,
         authorization_details: None,
         resource: vec![],
@@ -752,7 +752,7 @@ async fn test_signing_key_crud() {
         public_key_pem: "-----BEGIN PUBLIC KEY-----\n...".to_string(),
         private_key_pem_encrypted: Some("encrypted_pem".to_string()),
         active: true,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         expires_at: None,
         retired_at: None,
     };
@@ -810,7 +810,7 @@ async fn test_audit_event_crud() {
         details: serde_json::json!({"ip": "192.168.1.1", "method": "password"}),
         ip_address: Some(IpAddr::from_str("192.168.1.1").unwrap()),
         user_agent: Some("Mozilla/5.0".to_string()),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
 
     repo.create(&mut conn, &event).await.unwrap();
@@ -874,7 +874,7 @@ async fn test_user_email_index_performance() {
             attributes: serde_json::Value::Object(serde_json::Map::new()),
             enabled: true,
             deleted_at: None,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         };
         user_repo.create(&mut conn, &user).await.unwrap();
     }
@@ -927,7 +927,7 @@ async fn test_session_token_hash_index_performance() {
     let session_repo = SessionRepo;
 
     for i in 0..1000 {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let session = Session {
             id: Uuid::new_v4(),
             sid: format!("sid_perf_{:04}", i),
@@ -942,8 +942,8 @@ async fn test_session_token_hash_index_performance() {
             id_token_jti: None,
             scope: vec!["openid".to_string()],
             revoked: false,
-            expires_at: now + chrono::Duration::hours(1),
-            refresh_expires_at: Some(now + chrono::Duration::days(7)),
+            expires_at: now + jiff::SignedDuration::from_hours(1),
+            refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((7) * 24)),
             offline_session: false,
             offline_max_expires_at: None,
             created_at: now,
@@ -1009,7 +1009,7 @@ async fn test_api_key_prefix_index_performance() {
             request_count: 0,
             expires_at: None,
             last_used_at: None,
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
             created_by: None,
             rotated_at: None,
         };
@@ -1064,7 +1064,7 @@ async fn test_audit_event_insertion_performance() {
             details: serde_json::json!({"index": i}),
             ip_address: None,
             user_agent: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
 
         let start = std::time::Instant::now();
@@ -1139,7 +1139,7 @@ async fn test_cascade_delete_sessions_on_user_delete() {
     let client = test_client(realm.id, "cascade-client", "Cascade Client");
     client_repo.create(&mut conn, &client).await.unwrap();
 
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let session_repo = SessionRepo;
     let session = Session {
         id: Uuid::new_v4(),
@@ -1155,8 +1155,8 @@ async fn test_cascade_delete_sessions_on_user_delete() {
         id_token_jti: None,
         scope: vec!["openid".to_string()],
         revoked: false,
-        expires_at: now + chrono::Duration::minutes(15),
-        refresh_expires_at: Some(now + chrono::Duration::days(7)),
+        expires_at: now + jiff::SignedDuration::from_mins(15),
+        refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((7) * 24)),
         offline_session: false,
         offline_max_expires_at: None,
         created_at: now,
@@ -1239,7 +1239,7 @@ async fn test_expired_session_cleanup() {
     let client = test_client(realm.id, "session-cleanup-client", "Session Cleanup Client");
     client_repo.create(&mut conn, &client).await.unwrap();
 
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let session_repo = SessionRepo;
 
     // Create a session with expires_at in the past
@@ -1257,11 +1257,11 @@ async fn test_expired_session_cleanup() {
         id_token_jti: None,
         scope: vec!["openid".to_string()],
         revoked: false,
-        expires_at: now - chrono::Duration::minutes(5), // expired 5 minutes ago
-        refresh_expires_at: Some(now - chrono::Duration::hours(1)),
+        expires_at: now - jiff::SignedDuration::from_mins(5), // expired 5 minutes ago
+        refresh_expires_at: Some(now - jiff::SignedDuration::from_hours(1)),
         offline_session: false,
         offline_max_expires_at: None,
-        created_at: now - chrono::Duration::hours(1),
+        created_at: now - jiff::SignedDuration::from_hours(1),
         last_used_at: None,
         token_family_id: None,
         previous_session_id: None,
@@ -1352,7 +1352,7 @@ async fn test_expired_auth_code_cleanup() {
         auth_acr: Some("urn:oidc-hub:acr:bronze".to_string()),
         auth_amr: vec!["pwd".to_string()],
         claims_locales: vec![],
-        expires_at: Utc::now() - chrono::Duration::minutes(5), // expired 5 minutes ago
+        expires_at: Timestamp::now() - jiff::SignedDuration::from_mins(5), // expired 5 minutes ago
         response_mode: None,
         authorization_details: None,
         resource: vec![],

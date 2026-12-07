@@ -1,4 +1,4 @@
 [toolchain]
-channel = "1.96.0"
-targets = ["wasm32-wasip2"]
+channel = "1.100.1"
+targets = ["wasm32-wasip3"]
 components = ["rustfmt", "clippy", "llvm-tools-preview"]

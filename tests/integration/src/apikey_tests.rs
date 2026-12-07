@@ -4,7 +4,7 @@
 //! server backed by PostgreSQL.  Each test spawns a fresh `TestApp` instance
 //! with a clean database.
 
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -24,7 +24,7 @@ async fn seed_api_key(
     app: &TestApp,
     name: &str,
     scopes: Vec<String>,
-    expires_at: Option<chrono::DateTime<Utc>>,
+    expires_at: Option<jiff::Timestamp>,
 ) -> (oidc_core::models::ApiKey, String) {
     let mut conn = app.db_conn().await;
     let (api_key, raw_key) = oidc_apikey::ApiKeyService::generate_key(
@@ -43,7 +43,7 @@ async fn seed_api_key(
         // Direct SQL update since the repo doesn't expose an update method.
         conn.execute_params(
             "UPDATE api_keys SET expires_at = $1 WHERE id = $2",
-            &[&exp, &api_key.id],
+            &[&oidc_repository::mapper::ts(exp), &api_key.id],
         )
         .await
         .expect("failed to update expires_at");
@@ -387,7 +387,7 @@ async fn test_api_key_auth_expired() {
     let app = TestApp::new().await;
 
     // Seed a key that expired 1 hour ago.
-    let expired_at = Utc::now() - Duration::hours(1);
+    let expired_at = Timestamp::now() - SignedDuration::from_hours(1);
     let (_, raw_key) =
         seed_api_key(&app, "expired-key", vec!["admin".into()], Some(expired_at)).await;
 

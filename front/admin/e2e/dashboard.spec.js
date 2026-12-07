@@ -11,7 +11,7 @@ test.describe('Dashboard', () => {
     const navLabels = ['Dashboard', 'Users', 'Clients', 'Realms', 'Sessions', 'API Keys', 'Audit'];
 
     for (const label of navLabels) {
-      const link = page.locator(`.sidebar-nav >> text=${label}`);
+      const link = page.locator('.sidebar-nav').getByRole('link', { name: label, exact: true });
       await expect(link).toBeVisible();
     }
   });

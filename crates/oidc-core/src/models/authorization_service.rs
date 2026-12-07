@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -16,8 +16,8 @@ pub struct ProtectedResource {
     pub scopes: Vec<String>,
     pub attributes: Value,
     pub icon_uri: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -31,8 +31,8 @@ pub struct AuthorizationPolicy {
     pub policy_type: String,
     pub logic: String,
     pub config: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -48,8 +48,8 @@ pub struct AuthorizationPermission {
     pub scopes: Vec<String>,
     pub policies: Vec<Uuid>,
     pub decision_strategy: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -62,8 +62,8 @@ pub struct PermissionTicket {
     pub scopes: Vec<String>,
     pub granted: bool,
     pub used: bool,
-    pub expires_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -75,8 +75,8 @@ pub struct RptGrant {
     pub client_id: Uuid,
     pub permissions: Value,
     pub revoked: bool,
-    pub expires_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -89,7 +89,7 @@ pub struct AuthorizationContext {
     pub user_attributes: Value,
     pub resource_attributes: Value,
     pub token_claims: Value,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
 }
 
 impl AuthorizationPolicy {
@@ -229,22 +229,25 @@ fn evaluate_attribute(config: &Value, context: &AuthorizationContext) -> bool {
     }
 }
 
-fn evaluate_time(config: &Value, now: DateTime<Utc>) -> bool {
+fn evaluate_time(config: &Value, now: Timestamp) -> bool {
     let after_start = config
         .get("not_before")
         .and_then(Value::as_str)
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .is_none_or(|value| now >= value.with_timezone(&Utc));
+        .and_then(|value| value.parse::<Timestamp>().ok())
+        .is_none_or(|value| now >= value);
     let before_end = config
         .get("not_on_or_after")
         .and_then(Value::as_str)
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .is_none_or(|value| now < value.with_timezone(&Utc));
+        .and_then(|value| value.parse::<Timestamp>().ok())
+        .is_none_or(|value| now < value);
     let weekday_allowed = config
         .get("weekdays")
         .and_then(Value::as_array)
         .is_none_or(|days| {
-            let day = now.weekday().num_days_from_monday() as u64 + 1;
+            let day = jiff::tz::Offset::UTC
+                .to_datetime(now)
+                .weekday()
+                .to_monday_one_offset() as u64;
             days.iter().any(|value| value.as_u64() == Some(day))
         });
     after_start && before_end && weekday_allowed
@@ -265,7 +268,7 @@ mod tests {
             user_attributes: json!({"department":"finance"}),
             resource_attributes: json!({"classification":"internal"}),
             token_claims: json!({"risk":"low"}),
-            now: Utc::now(),
+            now: Timestamp::now(),
         }
     }
 
@@ -280,8 +283,8 @@ mod tests {
             policy_type: "role".into(),
             logic: "positive".into(),
             config: json!({"roles":["editor"]}),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         assert!(policy.evaluate(&context()));
         policy.policy_type = "attribute".into();
@@ -306,8 +309,8 @@ mod tests {
             scopes: vec!["view".into()],
             policies: vec![Uuid::nil()],
             decision_strategy: "affirmative".into(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         assert!(permission.applies_to(resource, &["view".into()]));
         assert!(permission.decide(&[false, true]));
@@ -328,8 +331,8 @@ mod tests {
             policy_type: "attribute".into(),
             logic: "positive".into(),
             config: json!({"source":"token","key":"risk","operator":"equals","value":"low"}),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         assert!(policy.evaluate(&context()));
 
@@ -339,9 +342,11 @@ mod tests {
         policy.policy_type = "time".into();
         let now = context().now;
         policy.config = json!({
-            "not_before": (now - chrono::Duration::minutes(1)).to_rfc3339(),
-            "not_on_or_after": (now + chrono::Duration::minutes(1)).to_rfc3339(),
-            "weekdays": [now.weekday().num_days_from_monday() + 1]
+            "not_before": (now - jiff::SignedDuration::from_mins(1)).to_string(),
+            "not_on_or_after": (now + jiff::SignedDuration::from_mins(1)).to_string(),
+            "weekdays": [jiff::tz::Offset::UTC.to_datetime(now)
+                .weekday()
+                .to_monday_one_offset()]
         });
         assert!(policy.evaluate(&context()));
     }

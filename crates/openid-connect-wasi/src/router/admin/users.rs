@@ -53,7 +53,7 @@ pub async fn list(
     }
     let realm_id = match scoped_realm(&auth, query.realm_id) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
     let mut conn = match connect(&state).await {
         Ok(c) => c,
@@ -112,7 +112,7 @@ pub async fn list(
                 "locale": u.locale,
                 "attributes": u.attributes,
                 "enabled": u.enabled,
-                "updated_at": u.updated_at.to_rfc3339(),
+                "updated_at": u.updated_at.to_string(),
             })
         })
         .collect();
@@ -159,7 +159,7 @@ pub async fn get(
             "locale": u.locale,
             "attributes": u.attributes,
             "enabled": u.enabled,
-            "updated_at": u.updated_at.to_rfc3339(),
+            "updated_at": u.updated_at.to_string(),
         }))
         .into_response(),
         Ok(None) => not_found(),
@@ -339,7 +339,7 @@ pub async fn reset_mfa(
         details: json!({"sessions_revoked": true}),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
         tracing::warn!("failed to write MFA reset audit event: {e}");
@@ -461,7 +461,7 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
         attributes: serde_json::Value::Object(serde_json::Map::new()),
         enabled: req.enabled.unwrap_or(true),
         deleted_at: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     match UserRepo.create(&mut conn, &user).await {
         Ok(()) => {}
@@ -487,7 +487,7 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
         details: json!({"email": user.email}),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
         tracing::warn!("create user audit event error: {e}");
@@ -763,7 +763,7 @@ pub async fn assign_role(
                 details: json!({"role_id": req.role_id.to_string()}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -806,7 +806,7 @@ pub async fn unassign_role(
                 details: json!({"role_id": role_id.to_string()}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -911,7 +911,7 @@ pub async fn assign_group(
                 details: json!({"group_id": req.group_id.to_string()}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -954,7 +954,7 @@ pub async fn unassign_group(
                 details: json!({"group_id": group_id.to_string()}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1044,7 +1044,7 @@ pub async fn initiate_account_recovery(
                 details: json!({}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1052,7 +1052,7 @@ pub async fn initiate_account_recovery(
             Json(json!({
                 "recovery_token": raw_token,
                 "user_id": user.id.to_string(),
-                "expires_at": token_entity.expires_at.to_rfc3339(),
+                "expires_at": token_entity.expires_at.to_string(),
             }))
             .into_response()
         }
@@ -1127,7 +1127,7 @@ pub async fn impersonate(
         details: json!({"impersonated_user_id": user.id.to_string(), "impersonated_by": auth.subject}),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
         tracing::warn!("failed to write audit event: {e}");

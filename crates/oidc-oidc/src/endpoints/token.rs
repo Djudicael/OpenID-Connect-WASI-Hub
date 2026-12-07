@@ -113,7 +113,7 @@ pub async fn token_handler_with_endpoint_uri(
             .to_str()
             .map_err(|_| OidcError::InvalidDPoPProof("DPoP header is not valid UTF-8".into()))?;
 
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
 
         // At the token endpoint, no access_token exists yet, so ath is NOT required
         let proof = verify_dpop_proof(dpop_value, "POST", token_endpoint_uri, None, now)?;
@@ -270,7 +270,7 @@ async fn authenticate_client(
                     OidcError::InvalidClientAssertion("client has no jwks".into())
                 })?;
 
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 JwtTokenService::verify_client_assertion(
                     assertion,
                     jwks,
@@ -296,7 +296,7 @@ async fn authenticate_client(
                     OidcError::InvalidClientAssertion("invalid client secret encoding".into())
                 })?;
 
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 crate::tokens::jwt_service::verify_client_secret_jwt(
                     assertion,
                     &client_secret,

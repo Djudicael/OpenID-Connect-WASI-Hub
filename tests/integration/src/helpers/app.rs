@@ -18,12 +18,9 @@ fn test_signing_keys() -> &'static (String, String) {
     use std::sync::OnceLock;
     static KEYS: OnceLock<(String, String)> = OnceLock::new();
     KEYS.get_or_init(|| {
-        use rand::RngCore;
-        use rand::rngs::OsRng;
-
         // RSA 2048-bit → PKCS#1 PEM
         let rsa_key =
-            rsa::RsaPrivateKey::new(&mut OsRng, 2048).expect("failed to generate RSA key");
+            rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("failed to generate RSA key");
         use rsa::pkcs1::EncodeRsaPrivateKey;
         let rsa_pem: String = rsa_key
             .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
@@ -31,8 +28,7 @@ fn test_signing_keys() -> &'static (String, String) {
             .to_string();
 
         // Ed25519 → PKCS#8 PEM
-        let mut secret_bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut secret_bytes);
+        let secret_bytes: [u8; 32] = rand::random();
         let ed_key = ed25519_dalek::SigningKey::from_bytes(&secret_bytes);
         use pkcs8::EncodePrivateKey;
         let ed_pem: String = ed_key
@@ -144,6 +140,7 @@ impl TestApp {
                 port,
                 issuer: issuer.clone(),
                 encryption_key: fixtures::TEST_ENCRYPTION_KEY.to_string(),
+                previous_encryption_keys: Vec::new(),
                 pairwise_salt: "test-pairwise-salt".to_string(),
                 signing_key: Some(rsa_pem.clone()),
                 ed25519_key: Some(ed_pem.clone()),
@@ -496,7 +493,7 @@ async fn seed_baseline_data(conn: &mut oidc_repository::Connection) -> (Uuid, St
         .await
         .expect("failed to seed admin user");
 
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let admin_role = oidc_core::models::Role {
         id: Uuid::new_v4(),
         realm_id,

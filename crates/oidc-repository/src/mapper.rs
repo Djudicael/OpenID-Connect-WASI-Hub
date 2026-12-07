@@ -90,19 +90,53 @@ pub fn opt_i64(row: &Row, idx: usize) -> Result<Option<i64>, OidcError> {
     row.get::<Option<i64>>(idx).map_err(pg_err)
 }
 
-/// Extract a required `DateTime<Utc>` from a row column.
-pub fn datetime(row: &Row, idx: usize) -> Result<chrono::DateTime<chrono::Utc>, OidcError> {
-    row.get::<chrono::DateTime<chrono::Utc>>(idx)
-        .map_err(pg_err)
+/// Pass a `jiff::Timestamp` through for `wasi-pg-client` parameters.
+pub fn pg_timestamp(ts: jiff::Timestamp) -> jiff::Timestamp {
+    ts
 }
 
-/// Extract an optional `DateTime<Utc>` from a row column.
-pub fn opt_datetime(
-    row: &Row,
-    idx: usize,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, OidcError> {
-    row.get::<Option<chrono::DateTime<chrono::Utc>>>(idx)
-        .map_err(pg_err)
+/// Pass an optional `jiff::Timestamp` through for `wasi-pg-client` parameters.
+pub fn opt_pg_timestamp(ts: Option<jiff::Timestamp>) -> Option<jiff::Timestamp> {
+    ts
+}
+
+/// Conversion trait for binding `jiff::Timestamp` or `Option<jiff::Timestamp>`
+/// values as `wasi-pg-client` 0.3+ parameters.
+pub trait IntoPgTimestamp {
+    type Output: wasi_pg_client::ToSql;
+
+    fn into_pg_timestamp(self) -> Self::Output;
+}
+
+impl IntoPgTimestamp for jiff::Timestamp {
+    type Output = jiff::Timestamp;
+
+    fn into_pg_timestamp(self) -> jiff::Timestamp {
+        self
+    }
+}
+
+impl IntoPgTimestamp for Option<jiff::Timestamp> {
+    type Output = Option<jiff::Timestamp>;
+
+    fn into_pg_timestamp(self) -> Option<jiff::Timestamp> {
+        self
+    }
+}
+
+/// Pass a `jiff::Timestamp` or `Option<jiff::Timestamp>` as a `ToSql` parameter.
+pub fn ts<T: IntoPgTimestamp>(value: T) -> T::Output {
+    value.into_pg_timestamp()
+}
+
+/// Extract a required `jiff::Timestamp` from a row column.
+pub fn datetime(row: &Row, idx: usize) -> Result<jiff::Timestamp, OidcError> {
+    row.get::<jiff::Timestamp>(idx).map_err(pg_err)
+}
+
+/// Extract an optional `jiff::Timestamp` from a row column.
+pub fn opt_datetime(row: &Row, idx: usize) -> Result<Option<jiff::Timestamp>, OidcError> {
+    row.get::<Option<jiff::Timestamp>>(idx).map_err(pg_err)
 }
 
 /// Extract a required `Vec<u8>` from a row column.
@@ -149,5 +183,15 @@ mod tests {
         let json = to_json_value_vec(&values);
 
         assert_eq!(json, serde_json::json!([]));
+    }
+
+    #[test]
+    fn timestamp_roundtrip_preserves_nanoseconds() {
+        let dt = jiff::Timestamp::new(1_700_000_000, 123_456_789).unwrap();
+        assert_eq!(ts(dt), dt);
+        assert_eq!(ts(Some(dt)), Some(dt));
+
+        let pre_epoch = jiff::Timestamp::new(-86_400, 987_654_321).unwrap();
+        assert_eq!(pg_timestamp(pre_epoch), pre_epoch);
     }
 }

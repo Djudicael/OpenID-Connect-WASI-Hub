@@ -2,8 +2,8 @@ use axum::{
     Json,
     http::{HeaderMap, header::AUTHORIZATION},
 };
-use chrono::{Duration, Utc};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
+use jiff::{SignedDuration, Timestamp};
 use oidc_core::{
     OidcError,
     models::{MfaCeremony, RecoveryCode, TotpCredential, User, WebauthnCredential},
@@ -81,7 +81,8 @@ fn webauthn(state: &OidcState) -> Result<Webauthn, OidcError> {
     Ok(Webauthn::new(host, "OpenID Connect Hub", &origin)
         .authenticator_attachment(Attachment::Any)
         .require_user_verification(true)
-        .strict_base64(true))
+        .strict_base64(true)
+        .allow_ml_dsa(true))
 }
 
 fn base32(bytes: &[u8]) -> String {
@@ -142,7 +143,7 @@ fn valid_ceremony(c: &MfaCeremony, user_id: Uuid, purpose: &str) -> Result<(), O
     if c.user_id != user_id
         || c.purpose != purpose
         || c.used_at.is_some()
-        || c.expires_at <= Utc::now()
+        || c.expires_at <= Timestamp::now()
         || c.attempts >= MAX_ATTEMPTS
     {
         return Err(OidcError::AuthenticationFailed(
@@ -165,12 +166,10 @@ async fn current_user(state: &OidcState, headers: &HeaderMap) -> Result<User, Oi
         if let Some(session) = SessionRepo
             .find_by_access_token_hash(&mut conn, &sha2_256_hex(raw))
             .await?
+            && let Some(user_id) = session.user_id
+            && let Some(user) = UserRepo.find_by_id(&mut conn, user_id).await?
         {
-            if let Some(user_id) = session.user_id {
-                if let Some(user) = UserRepo.find_by_id(&mut conn, user_id).await? {
-                    return Ok(user);
-                }
-            }
+            return Ok(user);
         }
     }
     Err(OidcError::AuthenticationFailed(
@@ -287,7 +286,7 @@ pub async fn totp_start_handler(
     let shown = base32(&secret);
     let token = generate_opaque_token()?;
     let encrypted = state.encrypt_sensitive_value(&secret)?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let ceremony = MfaCeremony {
         id: generate_uuid_v7(),
         token_hash: sha2_256_hex(&token),
@@ -297,7 +296,7 @@ pub async fn totp_start_handler(
         purpose: "totp_enrollment".into(),
         state: json!({"secret":encrypted}),
         attempts: 0,
-        expires_at: now + Duration::minutes(CEREMONY_MINUTES),
+        expires_at: now + SignedDuration::from_mins(CEREMONY_MINUTES),
         used_at: None,
         created_at: now,
     };
@@ -334,7 +333,7 @@ pub async fn totp_finish_handler(
         .and_then(Value::as_str)
         .ok_or_else(|| OidcError::Internal("TOTP enrollment state is incomplete".into()))?;
     let secret = state.decrypt_sensitive_value(encrypted)?;
-    if !verify_totp(&secret, req.code.trim(), Utc::now().timestamp()) {
+    if !verify_totp(&secret, req.code.trim(), Timestamp::now().as_second()) {
         MfaRepo.fail_ceremony(&mut conn, c.id).await?;
         return Err(OidcError::AuthenticationFailed(
             "Invalid authenticator code".into(),
@@ -345,7 +344,7 @@ pub async fn totp_finish_handler(
         user_id: user.id,
         secret_encrypted: encrypted.into(),
         label: req.label.unwrap_or_else(|| "Authenticator app".into()),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         last_used_at: None,
     };
     MfaRepo.save_totp(&mut conn, &value).await?;
@@ -376,7 +375,7 @@ pub async fn webauthn_start_handler(
         &credentials.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
     );
     let token = generate_opaque_token()?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let c = MfaCeremony {
         id: generate_uuid_v7(),
         token_hash: sha2_256_hex(&token),
@@ -387,7 +386,7 @@ pub async fn webauthn_start_handler(
         state: serde_json::to_value(registration_state)
             .map_err(|e| OidcError::Internal(e.to_string()))?,
         attempts: 0,
-        expires_at: now + Duration::minutes(CEREMONY_MINUTES),
+        expires_at: now + SignedDuration::from_mins(CEREMONY_MINUTES),
         used_at: None,
         created_at: now,
     };
@@ -425,7 +424,7 @@ pub async fn webauthn_finish_handler(
         credential: serde_json::to_value(&credential)
             .map_err(|e| OidcError::Internal(e.to_string()))?,
         label: req.label.unwrap_or_else(|| "Passkey".into()),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         last_used_at: None,
     };
     MfaRepo.save_webauthn(&mut conn, &value).await?;
@@ -516,7 +515,7 @@ pub async fn begin_login(
         )
     };
     let token = generate_opaque_token()?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let c = MfaCeremony {
         id: generate_uuid_v7(),
         token_hash: sha2_256_hex(&token),
@@ -526,7 +525,7 @@ pub async fn begin_login(
         purpose: "login".into(),
         state: json!({"webauthn":web_state}),
         attempts: 0,
-        expires_at: now + Duration::minutes(CEREMONY_MINUTES),
+        expires_at: now + SignedDuration::from_mins(CEREMONY_MINUTES),
         used_at: None,
         created_at: now,
     };
@@ -562,9 +561,9 @@ pub async fn verify_login(
     let verified = if let Some(code) = proof.totp_code.as_deref() {
         if let Some(totp) = MfaRepo.find_totp(conn, user_id).await? {
             let secret = state.decrypt_sensitive_value(&totp.secret_encrypted)?;
-            let matched = matching_totp_step(&secret, code.trim(), Utc::now().timestamp());
+            let matched = matching_totp_step(&secret, code.trim(), Timestamp::now().as_second());
             let replayed = matched
-                .zip(totp.last_used_at.map(|v| v.timestamp() / 30))
+                .zip(totp.last_used_at.map(|v| v.as_second() / 30))
                 .is_some_and(|(candidate, last)| candidate <= last);
             if matched.is_some() && !replayed {
                 MfaRepo.touch_totp(conn, totp.id).await?;
@@ -648,7 +647,7 @@ trait FlattenValue {
 }
 impl FlattenValue for Option<Value> {
     fn flatten(self) -> Option<Value> {
-        self.and_then(|v| if v.is_null() { None } else { Some(v) })
+        self.filter(|v| !v.is_null())
     }
 }
 
@@ -670,5 +669,35 @@ mod tests {
     #[test]
     fn base32_known_value() {
         assert_eq!(base32(b"foobar"), "MZXW6YTBOI");
+    }
+
+    #[test]
+    fn webauthn_registration_advertises_ml_dsa_with_classical_fallbacks() {
+        let wa = Webauthn::new(
+            "auth.example.com",
+            "OpenID Connect Hub",
+            "https://auth.example.com",
+        )
+        .authenticator_attachment(Attachment::Any)
+        .require_user_verification(true)
+        .strict_base64(true)
+        .allow_ml_dsa(true);
+        let (challenge, _state) =
+            wa.start_registration(b"user-1", "alice@example.com", "alice", &[]);
+        let json = serde_json::to_value(&challenge).expect("challenge should serialize");
+        let algs: Vec<i64> = json["pubKeyCredParams"]
+            .as_array()
+            .expect("pubKeyCredParams should be an array")
+            .iter()
+            .filter_map(|entry| entry["alg"].as_i64())
+            .collect();
+        // FIPS 204 ML-DSA-44 (-48), ML-DSA-65 (-49), ML-DSA-87 (-50)
+        assert!(algs.contains(&-48), "missing ML-DSA-44 (-48): {algs:?}");
+        assert!(algs.contains(&-49), "missing ML-DSA-65 (-49): {algs:?}");
+        assert!(algs.contains(&-50), "missing ML-DSA-87 (-50): {algs:?}");
+        // Classical fallbacks remain available for existing authenticators
+        assert!(algs.contains(&-7), "missing ES256 (-7): {algs:?}");
+        assert!(algs.contains(&-8), "missing EdDSA (-8): {algs:?}");
+        assert!(algs.contains(&-257), "missing RS256 (-257): {algs:?}");
     }
 }

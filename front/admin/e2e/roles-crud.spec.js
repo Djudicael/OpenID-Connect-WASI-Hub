@@ -24,7 +24,7 @@ test.describe('Roles CRUD', () => {
     await page.locator('#create-role-name').fill(roleName);
     await page.locator('#create-role-desc').fill(roleDescription);
     await page.locator('#create-role-perms').fill('users:read, users:write');
-    await page.locator('c-modal[title="Create Role"] >> text=Create').last().click();
+    await page.locator('c-modal[title="Create Role"] c-button:has-text("Create")').click();
 
     await expect(page.locator('[role="dialog"][aria-label="Create Role"]')).toBeHidden({ timeout: 10000 });
     await expect(page.locator(`tr:has-text("${roleName}")`)).toBeVisible({ timeout: 10000 });
@@ -40,7 +40,7 @@ test.describe('Roles CRUD', () => {
 
     const confirmDialog = page.locator('[role="dialog"][aria-label="Bulk Delete"]');
     await expect(confirmDialog).toBeVisible();
-    await page.locator('c-modal[title="Bulk Delete"] >> text=Confirm').last().click();
+    await page.locator('c-modal[title="Bulk Delete"] c-button:has-text("Confirm")').click();
 
     await expect(page.locator('text=1 role(s) deleted')).toBeVisible({ timeout: 10000 });
     await expect(page.locator('text=No roles match your search')).toBeVisible({ timeout: 10000 });

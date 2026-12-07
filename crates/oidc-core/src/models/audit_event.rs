@@ -26,7 +26,7 @@ pub struct AuditEvent {
     /// User agent string.
     pub user_agent: Option<String>,
     /// When the event occurred.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }
 
 /// Type of actor that triggered an audit event.

@@ -73,8 +73,8 @@ impl FederatedIdentityRepo {
                 &entity.upstream_subject,
                 &entity.upstream_username,
                 &entity.upstream_email,
-                &entity.created_at,
-                &entity.last_used_at,
+                &mapper::ts(entity.created_at),
+                &mapper::ts(entity.last_used_at),
             ],
         )
         .await

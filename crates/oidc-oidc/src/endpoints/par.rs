@@ -77,7 +77,7 @@ pub async fn par_handler(
     stored_params.remove("client_assertion_type");
 
     let request_uri_token = generate_opaque_token()?;
-    let expires_at = chrono::Utc::now() + chrono::Duration::seconds(90);
+    let expires_at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(90);
 
     let par = PushedAuthorizationRequest {
         id: generate_uuid_v7(),
@@ -88,7 +88,7 @@ pub async fn par_handler(
             .map_err(|e| OidcError::Internal(format!("JSON serialization failed: {e}")))?,
         expires_at,
         used: false,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
 
     let mut conn = state.connect().await?;
@@ -135,7 +135,7 @@ async fn authenticate_client_par(
                 })?;
 
                 let token_endpoint = state.par_endpoint_uri();
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 JwtTokenService::verify_client_assertion(
                     assertion,
                     jwks,
@@ -162,7 +162,7 @@ async fn authenticate_client_par(
                 })?;
 
                 let token_endpoint = state.par_endpoint_uri();
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 crate::tokens::jwt_service::verify_client_secret_jwt(
                     assertion,
                     &client_secret,

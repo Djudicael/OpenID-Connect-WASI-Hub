@@ -14,7 +14,7 @@ test.describe('Realms page', () => {
     await expect(page).toHaveURL('/realms');
 
     // Page heading should contain "Realms"
-    const heading = page.locator('text=Realms');
+    const heading = page.getByRole('heading', { name: 'Realms' });
     await expect(heading).toBeVisible();
   });
 
@@ -23,7 +23,7 @@ test.describe('Realms page', () => {
     await page.goto('/realms');
 
     // The "master" realm should be listed in the table
-    const masterRealm = page.locator('text=master');
+    const masterRealm = page.getByRole('cell', { name: 'master', exact: true });
     await expect(masterRealm).toBeVisible({ timeout: 10000 });
   });
 });

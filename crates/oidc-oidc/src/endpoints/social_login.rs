@@ -221,9 +221,9 @@ pub async fn social_login_initiate_handler(
         nonce: params.nonce.clone(),
         code_challenge: code_challenge.to_string(),
         requested_scopes,
-        expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+        expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),
         used: false,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
 
     if let Err(e) = SocialLoginStateRepo
@@ -482,26 +482,30 @@ pub async fn social_login_callback_handler(
                     } else {
                         oidc_core::models::OrganizationMembershipKind::Unmanaged
                     },
-                    joined_at: chrono::Utc::now(),
+                    joined_at: jiff::Timestamp::now(),
                 },
             )
             .await;
     }
 
-    let organization =
-        match crate::organization_claims::resolve_organization_claim(&mut conn, user.id, &scopes)
-            .await
-        {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!("Failed to resolve social-login organization claim: {error}");
-                return (
-                    axum::http::StatusCode::FORBIDDEN,
-                    "Requested organization membership is unavailable",
-                )
-                    .into_response();
-            }
-        };
+    let organization = match crate::organization_claims::resolve_organization_claim(
+        &mut conn,
+        user.id,
+        local_client.id,
+        &scopes,
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!("Failed to resolve social-login organization claim: {error}");
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                "Requested organization membership is unavailable",
+            )
+                .into_response();
+        }
+    };
     let role_claims = match crate::role_claims::resolve_role_claims(&mut conn, user.id).await {
         Ok(value) => value,
         Err(error) => {
@@ -585,7 +589,7 @@ pub async fn social_login_callback_handler(
         additional_audiences: mapped_claims.id_audiences,
         nonce: nonce.clone(),
         at_hash: Some(at_hash),
-        auth_time: Some(chrono::Utc::now().timestamp()),
+        auth_time: Some(jiff::Timestamp::now().as_second()),
         sid: Some(sid.clone()),
         acr: Some(oidc_core::utils::ACR_BRONZE.to_string()),
         amr: Some(vec![oidc_core::utils::AMR_SOCIAL.to_string()]),
@@ -628,7 +632,7 @@ pub async fn social_login_callback_handler(
                 .into_response();
         }
     };
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let session = oidc_core::models::Session {
         id: generate_uuid_v7(),
         sid,
@@ -641,8 +645,8 @@ pub async fn social_login_callback_handler(
         id_token_jti: None,
         scope: scopes.clone(),
         revoked: false,
-        expires_at: now + chrono::Duration::minutes(15),
-        refresh_expires_at: Some(now + chrono::Duration::days(7)),
+        expires_at: now + jiff::SignedDuration::from_mins(15),
+        refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((7) * 24)),
         offline_session: false,
         offline_max_expires_at: None,
         created_at: now,
@@ -708,7 +712,7 @@ pub async fn social_login_callback_handler(
         response_type: ResponseType::CODE,
         acr_values: vec![],
         claims_locales: vec![],
-        expires_at: now + chrono::Duration::seconds(60),
+        expires_at: now + jiff::SignedDuration::from_secs(60),
         response_mode: None,
         authorization_details: None,
         resource: vec![],
@@ -855,20 +859,20 @@ async fn exchange_code_for_tokens(
 
     #[cfg(target_arch = "wasm32")]
     {
-        let request = wstd::http::Request::post(&provider.token_url)
+        let request = oidc_wasi_http::Request::post(&provider.token_url)
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(wstd::http::Body::from(body.into_bytes()))
+            .body(oidc_wasi_http::Body::from(body.into_bytes()))
             .map_err(|e| oidc_core::OidcError::Internal(format!("Request build failed: {e}")))?;
 
-        let mut response = wstd::http::Client::new().send(request).await.map_err(|e| {
+        let response = oidc_wasi_http::send(request).await.map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream token request failed: {e}"))
         })?;
 
-        let body_bytes = response.body_mut().contents().await.map_err(|e| {
+        let body_bytes = oidc_wasi_http::read_body(response).await.map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream token body read failed: {e}"))
         })?;
 
-        let json: serde_json::Value = serde_json::from_slice(body_bytes).map_err(|e| {
+        let json: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream token response parse failed: {e}"))
         })?;
 
@@ -905,20 +909,20 @@ async fn get_upstream_userinfo(
     #[cfg(target_arch = "wasm32")]
     {
         let _state = state; // suppress unused warning
-        let request = wstd::http::Request::get(&provider.userinfo_url)
+        let request = oidc_wasi_http::Request::get(&provider.userinfo_url)
             .header("Authorization", format!("Bearer {}", access_token))
-            .body(wstd::http::Body::from(Vec::new()))
+            .body(oidc_wasi_http::Body::from(Vec::new()))
             .map_err(|e| oidc_core::OidcError::Internal(format!("Request build failed: {e}")))?;
 
-        let mut response = wstd::http::Client::new().send(request).await.map_err(|e| {
+        let response = oidc_wasi_http::send(request).await.map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream userinfo request failed: {e}"))
         })?;
 
-        let body_bytes = response.body_mut().contents().await.map_err(|e| {
+        let body_bytes = oidc_wasi_http::read_body(response).await.map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream userinfo body read failed: {e}"))
         })?;
 
-        let json: serde_json::Value = serde_json::from_slice(body_bytes).map_err(|e| {
+        let json: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream userinfo parse failed: {e}"))
         })?;
 
@@ -965,8 +969,8 @@ pub(crate) async fn find_or_create_local_user(
             upstream_subject: upstream_subject.to_string(),
             upstream_username: upstream_name.map(|s| s.to_string()),
             upstream_email: Some(email.to_string()),
-            created_at: chrono::Utc::now(),
-            last_used_at: Some(chrono::Utc::now()),
+            created_at: jiff::Timestamp::now(),
+            last_used_at: Some(jiff::Timestamp::now()),
         };
         FederatedIdentityRepo.create(conn, &fi).await?;
         return Ok((user, false));
@@ -1009,7 +1013,7 @@ pub(crate) async fn find_or_create_local_user(
             attributes: serde_json::Value::Object(serde_json::Map::new()),
             enabled: true,
             deleted_at: None,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         };
 
         UserRepo.create(conn, &user).await?;
@@ -1023,8 +1027,8 @@ pub(crate) async fn find_or_create_local_user(
             upstream_subject: upstream_subject.to_string(),
             upstream_username: upstream_name.map(|s| s.to_string()),
             upstream_email: upstream_email.map(|s| s.to_string()),
-            created_at: chrono::Utc::now(),
-            last_used_at: Some(chrono::Utc::now()),
+            created_at: jiff::Timestamp::now(),
+            last_used_at: Some(jiff::Timestamp::now()),
         };
         FederatedIdentityRepo.create(conn, &fi).await?;
 

@@ -14,8 +14,17 @@ pub struct RealmSigningKeys {
     pub ed25519_private_pem: String,
     pub ed25519_kid: String,
     pub ed25519_public_x: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// Optional FIPS 204 ML-DSA-65 private key (PKCS#8 PEM, encrypted at rest).
+    #[serde(default, skip_serializing)]
+    pub ml_dsa_65_private_pem: Option<String>,
+    /// Optional ML-DSA-65 JWK key ID.
+    #[serde(default)]
+    pub ml_dsa_65_kid: Option<String>,
+    /// Optional base64url-encoded raw FIPS 204 ML-DSA-65 public verifying key (`pub`).
+    #[serde(default)]
+    pub ml_dsa_65_public_key: Option<String>,
+    pub created_at: jiff::Timestamp,
+    pub updated_at: jiff::Timestamp,
 }
 
 impl std::fmt::Debug for RealmSigningKeys {
@@ -29,6 +38,12 @@ impl std::fmt::Debug for RealmSigningKeys {
             .field("ed25519_private_pem", &"<redacted>")
             .field("ed25519_kid", &self.ed25519_kid)
             .field("ed25519_public_x", &self.ed25519_public_x)
+            .field(
+                "ml_dsa_65_private_pem",
+                &self.ml_dsa_65_private_pem.as_ref().map(|_| "<redacted>"),
+            )
+            .field("ml_dsa_65_kid", &self.ml_dsa_65_kid)
+            .field("ml_dsa_65_public_key", &self.ml_dsa_65_public_key)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish_non_exhaustive()

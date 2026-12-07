@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::HeaderMap;
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use oidc_core::OidcError;
 use oidc_core::models::{AuthorizationContext, PermissionTicket, ProtectedResource, RptGrant};
 use oidc_core::traits::token_service::{AccessTokenExtraClaims, TokenService};
@@ -126,7 +126,7 @@ pub async fn register_resource(
             "resource attributes must be a JSON object".into(),
         ));
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let resource = ProtectedResource {
         id: generate_uuid_v7(),
         realm_id: realm.id,
@@ -299,7 +299,7 @@ pub async fn create_permission_ticket(
         ));
     }
     let token = generate_opaque_token()?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let ticket = PermissionTicket {
         id: generate_uuid_v7(),
         realm_id: realm.id,
@@ -309,7 +309,7 @@ pub async fn create_permission_ticket(
         scopes: req.resource_scopes,
         granted: false,
         used: false,
-        expires_at: now + Duration::minutes(5),
+        expires_at: now + SignedDuration::from_mins(5),
         created_at: now,
     };
     AuthorizationServiceRepo
@@ -438,15 +438,14 @@ pub async fn uma_ticket_grant(
             "the requested permission was denied".into(),
         ));
     }
-    if let Some(id) = ticket_id {
-        if !AuthorizationServiceRepo
+    if let Some(id) = ticket_id
+        && !AuthorizationServiceRepo
             .consume_ticket(&mut conn, id, true)
             .await?
-        {
-            return Err(OidcError::InvalidInput(
-                "permission ticket was already used".into(),
-            ));
-        }
+    {
+        return Err(OidcError::InvalidInput(
+            "permission ticket was already used".into(),
+        ));
     }
 
     if let Some(previous) = previous_grant.as_ref() {
@@ -642,7 +641,7 @@ async fn evaluate_requests(
             user_attributes: user.attributes.clone(),
             resource_attributes: resource.attributes.clone(),
             token_claims: context_claims.clone(),
-            now: Utc::now(),
+            now: Timestamp::now(),
         };
         let allowed = permissions
             .iter()
@@ -687,7 +686,7 @@ async fn issue_rpt(
         .await?
         .ok_or_else(|| OidcError::NotFound("resource server".into()))?;
     let id = generate_uuid_v7();
-    let now = Utc::now();
+    let now = Timestamp::now();
     let permissions_value = Value::Array(permissions);
     let scopes = permissions_value
         .as_array()
@@ -738,7 +737,7 @@ async fn issue_rpt(
                 client_id: client.id,
                 permissions: permissions_value.clone(),
                 revoked: false,
-                expires_at: now + Duration::minutes(15),
+                expires_at: now + SignedDuration::from_mins(15),
                 created_at: now,
             },
         )

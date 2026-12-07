@@ -4,7 +4,7 @@
 //! Scope, PAR, DeviceCode, PasswordResetToken, EmailVerificationToken,
 //! AccountRecoveryToken.
 
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::models::account_recovery_token::AccountRecoveryToken;
 use oidc_core::models::email_verification_token::EmailVerificationToken;
 use oidc_core::models::password_reset_token::PasswordResetToken;
@@ -79,7 +79,7 @@ fn make_user(realm_id: Uuid, email: &str) -> User {
         attributes: serde_json::Value::Object(serde_json::Map::new()),
         enabled: true,
         deleted_at: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     }
 }
 
@@ -147,8 +147,8 @@ async fn test_role_crud() {
         name: "admin".to_string(),
         description: Some("Administrator role".to_string()),
         permissions: vec!["users:read".to_string(), "users:write".to_string()],
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         client_id: None,
     };
     RoleRepo.create(&mut conn, &role).await.expect("role create");
@@ -185,8 +185,8 @@ async fn test_role_list_and_count_with_realm_filter() {
             name: format!("role-{}", i),
             description: None,
             permissions: vec![],
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             client_id: None,
         };
         RoleRepo.create(&mut conn, &role).await.expect("role create");
@@ -223,8 +223,8 @@ async fn test_group_crud() {
         name: "developers".to_string(),
         description: Some("Dev team".to_string()),
         parent_id: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     GroupRepo.create(&mut conn, &group).await.expect("group create");
 
@@ -259,8 +259,8 @@ async fn test_group_list_and_count() {
             name: format!("group-{}", i),
             description: None,
             parent_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         GroupRepo.create(&mut conn, &group).await.expect("group create");
     }
@@ -288,8 +288,8 @@ async fn test_group_with_parent() {
         name: "engineering".to_string(),
         description: None,
         parent_id: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     GroupRepo.create(&mut conn, &parent).await.expect("parent create");
 
@@ -299,8 +299,8 @@ async fn test_group_with_parent() {
         name: "backend".to_string(),
         description: None,
         parent_id: Some(parent.id),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     GroupRepo.create(&mut conn, &child).await.expect("child create");
 
@@ -323,8 +323,8 @@ async fn test_user_role_assign_unassign() {
         name: "test-role".to_string(),
         description: None,
         permissions: vec![],
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         client_id: None,
     };
     RoleRepo.create(&mut conn, &role).await.expect("role create");
@@ -361,8 +361,8 @@ async fn test_user_role_multiple_roles() {
             name: format!("multi-role-{}", i),
             description: None,
             permissions: vec![],
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             client_id: None,
         };
         RoleRepo.create(&mut conn, &role).await.expect("role create");
@@ -388,8 +388,8 @@ async fn test_user_group_assign_unassign() {
         name: "test-group".to_string(),
         description: None,
         parent_id: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     GroupRepo.create(&mut conn, &group).await.expect("group create");
 
@@ -429,8 +429,8 @@ async fn test_group_role_assign_unassign() {
         name: "role-group".to_string(),
         description: None,
         parent_id: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     GroupRepo.create(&mut conn, &group).await.expect("group create");
 
@@ -440,8 +440,8 @@ async fn test_group_role_assign_unassign() {
         name: "group-role".to_string(),
         description: None,
         permissions: vec!["read".to_string()],
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         client_id: None,
     };
     RoleRepo.create(&mut conn, &role).await.expect("role create");
@@ -637,9 +637,9 @@ async fn test_par_lifecycle() {
             "scope": "openid profile",
             "redirect_uri": "https://example.com/callback"
         }),
-        expires_at: Utc::now() + chrono::Duration::minutes(10),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_mins(10),
         used: false,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     ParRepo.create(&mut conn, &par).await.expect("par create");
 
@@ -667,9 +667,9 @@ async fn test_par_cleanup_expired() {
         realm_id: client.realm_id,
         request_uri_token: "urn:expired".to_string(),
         request_params: serde_json::json!({}),
-        expires_at: Utc::now() - chrono::Duration::hours(1),
+        expires_at: Timestamp::now() - jiff::SignedDuration::from_hours(1),
         used: false,
-        created_at: Utc::now() - chrono::Duration::hours(2),
+        created_at: Timestamp::now() - jiff::SignedDuration::from_hours(2),
     };
     ParRepo.create(&mut conn, &expired_par).await.expect("par create");
 
@@ -680,9 +680,9 @@ async fn test_par_cleanup_expired() {
         realm_id: client.realm_id,
         request_uri_token: "urn:valid".to_string(),
         request_params: serde_json::json!({}),
-        expires_at: Utc::now() + chrono::Duration::hours(1),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_hours(1),
         used: false,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     ParRepo.create(&mut conn, &valid_par).await.expect("par create");
 
@@ -711,13 +711,13 @@ async fn test_device_code_lifecycle() {
         user_code: "ABCD-EFGH".to_string(),
         verification_uri: "https://example.com/device".to_string(),
         verification_uri_complete: Some("https://example.com/device?user_code=ABCD-EFGH".to_string()),
-        expires_at: Utc::now() + chrono::Duration::minutes(15),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_mins(15),
         interval: 5,
         used: false,
         authorized: false,
         user_id: None,
         scope: vec!["openid".to_string()],
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     DeviceCodeRepo.create(&mut conn, &device_code).await.expect("device code create");
 
@@ -755,13 +755,13 @@ async fn test_device_code_cleanup_expired() {
         user_code: "EXPI-RED".to_string(),
         verification_uri: "https://example.com/device".to_string(),
         verification_uri_complete: None,
-        expires_at: Utc::now() - chrono::Duration::hours(1),
+        expires_at: Timestamp::now() - jiff::SignedDuration::from_hours(1),
         interval: 5,
         used: false,
         authorized: false,
         user_id: None,
         scope: vec![],
-        created_at: Utc::now() - chrono::Duration::hours(2),
+        created_at: Timestamp::now() - jiff::SignedDuration::from_hours(2),
     };
     DeviceCodeRepo.create(&mut conn, &expired).await.expect("device code create");
 
@@ -774,13 +774,13 @@ async fn test_device_code_cleanup_expired() {
         user_code: "VALID-12".to_string(),
         verification_uri: "https://example.com/device".to_string(),
         verification_uri_complete: None,
-        expires_at: Utc::now() + chrono::Duration::hours(1),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_hours(1),
         interval: 5,
         used: false,
         authorized: false,
         user_id: None,
         scope: vec![],
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     DeviceCodeRepo.create(&mut conn, &valid).await.expect("device code create");
 
@@ -806,8 +806,8 @@ async fn test_password_reset_token_lifecycle() {
         realm_id: user.realm_id,
         token_hash: "reset_hash_test".to_string(),
         used: false,
-        expires_at: Utc::now() + chrono::Duration::hours(1),
-        created_at: Utc::now(),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_hours(1),
+        created_at: Timestamp::now(),
     };
     PasswordResetTokenRepo.create(&mut conn, &token).await.expect("token create");
 
@@ -834,8 +834,8 @@ async fn test_password_reset_token_cleanup_expired() {
         realm_id: user.realm_id,
         token_hash: "expired_reset_hash".to_string(),
         used: false,
-        expires_at: Utc::now() - chrono::Duration::hours(1),
-        created_at: Utc::now() - chrono::Duration::hours(2),
+        expires_at: Timestamp::now() - jiff::SignedDuration::from_hours(1),
+        created_at: Timestamp::now() - jiff::SignedDuration::from_hours(2),
     };
     PasswordResetTokenRepo.create(&mut conn, &expired).await.expect("token create");
 
@@ -846,8 +846,8 @@ async fn test_password_reset_token_cleanup_expired() {
         realm_id: user.realm_id,
         token_hash: "valid_reset_hash".to_string(),
         used: false,
-        expires_at: Utc::now() + chrono::Duration::hours(1),
-        created_at: Utc::now(),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_hours(1),
+        created_at: Timestamp::now(),
     };
     PasswordResetTokenRepo.create(&mut conn, &valid).await.expect("token create");
 
@@ -873,8 +873,8 @@ async fn test_email_verification_token_lifecycle() {
         realm_id: user.realm_id,
         token_hash: "email_verify_hash".to_string(),
         used: false,
-        expires_at: Utc::now() + chrono::Duration::hours(24),
-        created_at: Utc::now(),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_hours(24),
+        created_at: Timestamp::now(),
     };
     EmailVerificationTokenRepo.create(&mut conn, &token).await.expect("token create");
 
@@ -900,8 +900,8 @@ async fn test_email_verification_token_cleanup_expired() {
         realm_id: user.realm_id,
         token_hash: "expired_email_hash".to_string(),
         used: false,
-        expires_at: Utc::now() - chrono::Duration::hours(1),
-        created_at: Utc::now() - chrono::Duration::hours(25),
+        expires_at: Timestamp::now() - jiff::SignedDuration::from_hours(1),
+        created_at: Timestamp::now() - jiff::SignedDuration::from_hours(25),
     };
     EmailVerificationTokenRepo.create(&mut conn, &expired).await.expect("token create");
 
@@ -911,8 +911,8 @@ async fn test_email_verification_token_cleanup_expired() {
         realm_id: user.realm_id,
         token_hash: "valid_email_hash".to_string(),
         used: false,
-        expires_at: Utc::now() + chrono::Duration::hours(24),
-        created_at: Utc::now(),
+        expires_at: Timestamp::now() + jiff::SignedDuration::from_hours(24),
+        created_at: Timestamp::now(),
     };
     EmailVerificationTokenRepo.create(&mut conn, &valid).await.expect("token create");
 
@@ -970,8 +970,8 @@ async fn test_account_recovery_token_cleanup_expired() {
         realm_id: user.realm_id,
         token_hash: "expired_recovery_hash".to_string(),
         used: false,
-        expires_at: Utc::now() - chrono::Duration::hours(1),
-        created_at: Utc::now() - chrono::Duration::hours(2),
+        expires_at: Timestamp::now() - jiff::SignedDuration::from_hours(1),
+        created_at: Timestamp::now() - jiff::SignedDuration::from_hours(2),
         created_by: admin_id,
         creator_ip: Some(IpAddr::from_str("127.0.0.1").unwrap()),
     };

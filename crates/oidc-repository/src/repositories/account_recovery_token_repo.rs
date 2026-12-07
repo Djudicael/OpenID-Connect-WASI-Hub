@@ -30,12 +30,12 @@ impl AccountRecoveryTokenRepo {
                 &entity.user_id,
                 &entity.realm_id,
                 &entity.token_hash,
-                &entity.expires_at,
+                &mapper::ts(entity.expires_at),
                 &entity.used,
-                &entity.used_at,
+                &mapper::ts(entity.used_at),
                 &entity.created_by,
                 &entity.creator_ip,
-                &entity.created_at,
+                &mapper::ts(entity.created_at),
             ],
         )
         .await

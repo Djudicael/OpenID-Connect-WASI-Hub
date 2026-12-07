@@ -100,6 +100,19 @@ async fn authenticate_kerberos_directory(
     Ok(None)
 }
 
+/// Credentials and authentication options for a password login.
+pub struct PasswordFlowRequest<'a> {
+    pub email: &'a str,
+    pub password: &'a str,
+    pub client_id: Option<&'a str>,
+    pub realm_name: Option<&'a str>,
+    pub dpop_jkt: Option<&'a str>,
+    pub mfa_proof: Option<&'a LoginMfaProof>,
+    pub requested_scopes: &'a [String],
+    pub requested_acr_values: &'a [String],
+    pub kerberos_token: Option<&'a str>,
+}
+
 impl PasswordFlow {
     /// Execute the password flow.
     ///
@@ -110,16 +123,19 @@ impl PasswordFlow {
     /// key via a `cnf.jkt` claim and `token_type` is `"DPoP"` (RFC 9449).
     pub async fn execute(
         state: &OidcState,
-        email: &str,
-        password: &str,
-        client_id: Option<&str>,
-        realm_name: Option<&str>,
-        dpop_jkt: Option<&str>,
-        mfa_proof: Option<&LoginMfaProof>,
-        requested_scopes: &[String],
-        requested_acr_values: &[String],
-        kerberos_token: Option<&str>,
+        request: PasswordFlowRequest<'_>,
     ) -> Result<PasswordFlowOutcome, OidcError> {
+        let PasswordFlowRequest {
+            email,
+            password,
+            client_id,
+            realm_name,
+            dpop_jkt,
+            mfa_proof,
+            requested_scopes,
+            requested_acr_values,
+            kerberos_token,
+        } = request;
         // --- Input validation ---
         if kerberos_token.is_none() && (email.trim().is_empty() || email.len() > 320) {
             return Err(OidcError::AuthenticationFailed(
@@ -255,7 +271,7 @@ impl PasswordFlow {
                     details: serde_json::json!({"email": email}),
                     ip_address: None,
                     user_agent: None,
-                    created_at: chrono::Utc::now(),
+                    created_at: jiff::Timestamp::now(),
                 };
                 let _ = AuditEventRepo.create(&mut conn, &audit).await;
                 return Err(OidcError::AuthenticationFailed(
@@ -426,7 +442,7 @@ impl PasswordFlow {
                 nonce: None,
                 at_hash: Some(at_hash),
                 c_hash: None,
-                auth_time: Some(chrono::Utc::now().timestamp()),
+                auth_time: Some(jiff::Timestamp::now().as_second()),
                 sid: Some(sid.clone()),
                 email: Some(user.email.clone()),
                 email_verified: Some(user.email_verified),
@@ -445,7 +461,7 @@ impl PasswordFlow {
                 locale: Some(user.locale.clone()),
                 phone_number: user.phone_number.clone(),
                 phone_number_verified: user.phone_number_verified,
-                updated_at: Some(user.updated_at.timestamp()),
+                updated_at: Some(user.updated_at.as_second()),
                 acr: Some(acr.clone()),
                 amr: Some(amr.clone()),
                 azp: None, // Password flow does not currently support resource indicators
@@ -467,7 +483,7 @@ impl PasswordFlow {
             let refresh_token = generate_opaque_token()?;
 
             // Store session
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
             let session = Session {
                 id: generate_uuid_v7(),
                 sid,
@@ -485,8 +501,8 @@ impl PasswordFlow {
                 id_token_jti: None,
                 scope: scopes.clone(),
                 revoked: false,
-                expires_at: now + chrono::Duration::minutes(15),
-                refresh_expires_at: Some(now + chrono::Duration::days(7)),
+                expires_at: now + jiff::SignedDuration::from_mins(15),
+                refresh_expires_at: Some(now + jiff::SignedDuration::from_hours((7) * 24)),
                 offline_session: false,
                 offline_max_expires_at: None,
                 created_at: now,

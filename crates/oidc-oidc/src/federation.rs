@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::OidcError;
 use oidc_core::models::{
     DirectoryUser, FederatedDirectoryUser, Group, User, UserFederationProvider,
@@ -222,7 +222,7 @@ async fn store_link(
     directory: &DirectoryUser,
     login: bool,
 ) -> Result<(), OidcError> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     UserFederationRepo
         .upsert_link(
             conn,
@@ -260,7 +260,7 @@ async fn sync_groups(
         {
             Some(group) => group,
             None => {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let group = Group {
                     id: generate_uuid_v7(),
                     realm_id: provider.realm_id,
@@ -316,7 +316,7 @@ fn new_user(realm_id: uuid::Uuid, directory: &DirectoryUser) -> User {
         attributes: directory.attributes.clone(),
         enabled: directory.enabled,
         deleted_at: None,
-        updated_at: Utc::now(),
+        updated_at: Timestamp::now(),
     }
 }
 
@@ -329,7 +329,7 @@ fn apply_directory_values(user: &mut User, directory: &DirectoryUser) {
     user.family_name = directory.family_name.clone();
     user.attributes = directory.attributes.clone();
     user.enabled = directory.enabled;
-    user.updated_at = Utc::now();
+    user.updated_at = Timestamp::now();
 }
 
 async fn gateway_post<T: for<'de> Deserialize<'de>>(
@@ -368,29 +368,26 @@ async fn gateway_post<T: for<'de> Deserialize<'de>>(
 
     #[cfg(target_arch = "wasm32")]
     {
-        let request = wstd::http::Request::post(url)
+        let request = oidc_wasi_http::Request::post(url)
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {secret}"))
-            .body(wstd::http::Body::from(payload))
+            .body(oidc_wasi_http::Body::from(payload))
             .map_err(|error| {
                 OidcError::Internal(format!("federation gateway request build failed: {error}"))
             })?;
-        let mut response = wstd::http::Client::new()
-            .send(request)
-            .await
-            .map_err(|error| {
-                OidcError::Internal(format!("federation gateway request failed: {error}"))
-            })?;
+        let response = oidc_wasi_http::send(request).await.map_err(|error| {
+            OidcError::Internal(format!("federation gateway request failed: {error}"))
+        })?;
         if !response.status().is_success() {
             return Err(OidcError::Internal(format!(
                 "federation gateway returned HTTP {}",
                 response.status()
             )));
         }
-        let bytes = response.body_mut().contents().await.map_err(|error| {
+        let bytes = oidc_wasi_http::read_body(response).await.map_err(|error| {
             OidcError::Internal(format!("federation gateway response read failed: {error}"))
         })?;
-        serde_json::from_slice(bytes).map_err(|error| {
+        serde_json::from_slice(&bytes).map_err(|error| {
             OidcError::Internal(format!("invalid federation gateway response: {error}"))
         })
     }

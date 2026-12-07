@@ -47,7 +47,7 @@ pub struct Realm {
     /// Realm-specific configuration as JSON.
     pub config: serde_json::Value,
     /// When the realm was soft-deleted.
-    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deleted_at: Option<jiff::Timestamp>,
 }
 
 impl Realm {

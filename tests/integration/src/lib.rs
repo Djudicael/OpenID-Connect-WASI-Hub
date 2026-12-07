@@ -100,12 +100,9 @@ mod http_tests {
         use std::sync::OnceLock;
         static INIT: OnceLock<()> = OnceLock::new();
         INIT.get_or_init(|| {
-            use rand::RngCore;
-            use rand::rngs::OsRng;
-
             // RSA
             let rsa_key =
-                rsa::RsaPrivateKey::new(&mut OsRng, 2048).expect("failed to generate RSA key");
+                rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("failed to generate RSA key");
             use rsa::pkcs1::EncodeRsaPrivateKey;
             let rsa_pem: String = rsa_key
                 .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
@@ -113,8 +110,7 @@ mod http_tests {
                 .to_string();
 
             // Ed25519
-            let mut secret_bytes = [0u8; 32];
-            OsRng.fill_bytes(&mut secret_bytes);
+            let secret_bytes: [u8; 32] = rand::random();
             let ed_key = ed25519_dalek::SigningKey::from_bytes(&secret_bytes);
             use pkcs8::EncodePrivateKey;
             let ed_pem: String = ed_key

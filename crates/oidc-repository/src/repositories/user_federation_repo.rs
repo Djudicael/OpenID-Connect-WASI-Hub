@@ -66,7 +66,7 @@ impl UserFederationRepo {
     ) -> Result<(), OidcError> {
         conn.execute_params(
             "INSERT INTO user_federation_providers (id, realm_id, name, provider_type, enabled, priority, gateway_url, gateway_secret, config, import_users, sync_groups, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
-            &[&value.id, &value.realm_id, &value.name, &value.provider_type.to_string(), &value.enabled, &value.priority, &value.gateway_url, &value.gateway_secret, &value.config, &value.import_users, &value.sync_groups, &value.created_at, &value.updated_at],
+            &[&value.id, &value.realm_id, &value.name, &value.provider_type.to_string(), &value.enabled, &value.priority, &value.gateway_url, &value.gateway_secret, &value.config, &value.import_users, &value.sync_groups, &mapper::ts(value.created_at), &mapper::ts(value.updated_at)],
         ).await.map_err(mapper::pg_err)?;
         Ok(())
     }
@@ -122,7 +122,7 @@ impl UserFederationRepo {
     ) -> Result<(), OidcError> {
         conn.execute_params(
             "INSERT INTO federated_directory_users (id, provider_id, user_id, external_id, external_username, external_dn, last_login_at, last_synced_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (provider_id, external_id) DO UPDATE SET user_id=EXCLUDED.user_id, external_username=EXCLUDED.external_username, external_dn=EXCLUDED.external_dn, last_login_at=COALESCE(EXCLUDED.last_login_at, federated_directory_users.last_login_at), last_synced_at=EXCLUDED.last_synced_at",
-            &[&value.id, &value.provider_id, &value.user_id, &value.external_id, &value.external_username, &value.external_dn, &value.last_login_at, &value.last_synced_at],
+            &[&value.id, &value.provider_id, &value.user_id, &value.external_id, &value.external_username, &value.external_dn, &mapper::ts(value.last_login_at), &mapper::ts(value.last_synced_at)],
         ).await.map_err(mapper::pg_err)?;
         Ok(())
     }

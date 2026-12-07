@@ -36,7 +36,7 @@ proptest! {
         let challenge = s256_challenge(&verifier);
         prop_assert!(verify_s256(&verifier, &challenge));
         // A different verifier should not match
-        let wrong = format!("{}x", &verifier);
+        let wrong = format!("{}x", verifier);
         if wrong != verifier {
             prop_assert!(!verify_s256(&wrong, &challenge));
         }
@@ -136,7 +136,7 @@ fn make_user_with_email(email: String) -> User {
         attributes: serde_json::Value::Object(serde_json::Map::new()),
         enabled: true,
         deleted_at: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     }
 }
 

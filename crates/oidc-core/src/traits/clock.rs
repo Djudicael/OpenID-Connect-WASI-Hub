@@ -12,7 +12,7 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_secs(&self) -> i64 {
-        chrono::Utc::now().timestamp()
+        jiff::Timestamp::now().as_second()
     }
 }
 

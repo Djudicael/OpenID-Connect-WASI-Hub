@@ -7,6 +7,16 @@ use uuid::Uuid;
 /// PostgreSQL implementation of the AuditEvent repository.
 pub struct AuditEventRepo;
 
+/// Optional filters for listing recent audit events across realms.
+#[derive(Default)]
+pub struct AuditEventFilter<'a> {
+    pub event_type: Option<&'a str>,
+    pub actor_id: Option<&'a Uuid>,
+    pub realm_id: Option<Uuid>,
+    pub from: Option<jiff::Timestamp>,
+    pub to: Option<jiff::Timestamp>,
+}
+
 impl AuditEventRepo {
     /// Find an audit event by its primary key.
     pub async fn find_by_id(
@@ -35,8 +45,8 @@ impl AuditEventRepo {
         limit: i64,
         offset: i64,
         event_type: Option<&str>,
-        from: Option<chrono::DateTime<chrono::Utc>>,
-        to: Option<chrono::DateTime<chrono::Utc>>,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
     ) -> Result<Vec<AuditEvent>, OidcError> {
         let mut where_clauses = vec!["realm_id = $1".to_string()];
         let mut param_idx = 2usize;
@@ -65,8 +75,10 @@ impl AuditEventRepo {
         );
 
         let event_type_ref = event_type.as_ref();
-        let from_ref = from.as_ref();
-        let to_ref = to.as_ref();
+        let from_ts = mapper::opt_pg_timestamp(from);
+        let to_ts = mapper::opt_pg_timestamp(to);
+        let from_ref = from_ts.as_ref();
+        let to_ref = to_ts.as_ref();
 
         let mut params: Vec<&dyn wasi_pg_client::ToSql> = vec![&realm_id];
         if let Some(et) = event_type_ref {
@@ -125,12 +137,15 @@ impl AuditEventRepo {
         conn: &mut Connection,
         limit: i64,
         offset: i64,
-        event_type: Option<&str>,
-        actor_id: Option<&Uuid>,
-        realm_id: Option<Uuid>,
-        from: Option<chrono::DateTime<chrono::Utc>>,
-        to: Option<chrono::DateTime<chrono::Utc>>,
+        filter: AuditEventFilter<'_>,
     ) -> Result<Vec<AuditEvent>, OidcError> {
+        let AuditEventFilter {
+            event_type,
+            actor_id,
+            realm_id,
+            from,
+            to,
+        } = filter;
         let mut where_clauses: Vec<String> = Vec::new();
         let mut param_idx = 1usize;
 
@@ -173,8 +188,10 @@ impl AuditEventRepo {
         let event_type_ref = event_type.as_ref();
         let actor_id_owned = actor_id.cloned(); // Option<Uuid> so we can borrow it
         let actor_id_ref = actor_id_owned.as_ref();
-        let from_ref = from.as_ref();
-        let to_ref = to.as_ref();
+        let from_ts = mapper::opt_pg_timestamp(from);
+        let to_ts = mapper::opt_pg_timestamp(to);
+        let from_ref = from_ts.as_ref();
+        let to_ref = to_ts.as_ref();
 
         let mut params: Vec<&dyn wasi_pg_client::ToSql> = Vec::new();
         if let Some(et) = event_type_ref {
@@ -213,8 +230,8 @@ impl AuditEventRepo {
         realm_id: Option<Uuid>,
         event_type: Option<&str>,
         actor_id: Option<&Uuid>,
-        from: Option<chrono::DateTime<chrono::Utc>>,
-        to: Option<chrono::DateTime<chrono::Utc>>,
+        from: Option<jiff::Timestamp>,
+        to: Option<jiff::Timestamp>,
     ) -> Result<i64, OidcError> {
         let mut where_clauses: Vec<String> = Vec::new();
         let mut param_idx = 1usize;
@@ -251,8 +268,10 @@ impl AuditEventRepo {
         let event_type_ref = event_type.as_ref();
         let actor_id_owned = actor_id.cloned(); // Option<Uuid> so we can borrow it
         let actor_id_ref = actor_id_owned.as_ref();
-        let from_ref = from.as_ref();
-        let to_ref = to.as_ref();
+        let from_ts = mapper::opt_pg_timestamp(from);
+        let to_ts = mapper::opt_pg_timestamp(to);
+        let from_ref = from_ts.as_ref();
+        let to_ref = to_ts.as_ref();
 
         let mut params: Vec<&dyn wasi_pg_client::ToSql> = Vec::new();
         if let Some(rid) = realm_id_ref {
@@ -338,7 +357,7 @@ impl AuditEventRepo {
                 &entity.details,
                 &ip_str,
                 &entity.user_agent,
-                &entity.created_at,
+                &mapper::ts(entity.created_at),
             ],
         )
         .await

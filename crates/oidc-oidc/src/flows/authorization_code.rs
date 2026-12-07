@@ -100,9 +100,10 @@ impl AuthorizationCodeFlow {
             } else {
                 None
             };
-            let organization =
-                crate::organization_claims::resolve_organization_claim(&mut conn, user.id, &scopes)
-                    .await?;
+            let organization = crate::organization_claims::resolve_organization_claim(
+                &mut conn, user.id, client.id, &scopes,
+            )
+            .await?;
             let role_claims = crate::role_claims::resolve_role_claims(&mut conn, user.id).await?;
             let mapped_claims = crate::protocol_mappers::resolve_mapped_claims(
                 &mut conn,
@@ -165,7 +166,7 @@ impl AuthorizationCodeFlow {
                 nonce: auth_code.nonce.clone(),
                 at_hash: Some(at_hash),
                 c_hash: Some(c_hash),
-                auth_time: Some(chrono::Utc::now().timestamp()),
+                auth_time: Some(jiff::Timestamp::now().as_second()),
                 sid: Some(sid.clone()),
                 email: Some(user.email.clone()),
                 email_verified: Some(user.email_verified),
@@ -184,7 +185,7 @@ impl AuthorizationCodeFlow {
                 locale: Some(resolved_locale),
                 phone_number: user.phone_number.clone(),
                 phone_number_verified: user.phone_number_verified,
-                updated_at: Some(user.updated_at.timestamp()),
+                updated_at: Some(user.updated_at.as_second()),
                 acr: Some(resolved_acr_amr.acr.clone()),
                 amr: Some(resolved_acr_amr.amr.clone()),
                 // Set azp when resource indicators are present (OIDC Core §2, RFC 8707)
@@ -227,12 +228,12 @@ impl AuthorizationCodeFlow {
             let refresh_token_value = generate_opaque_token()?;
             let refresh_hash = Some(sha2_256_hex(&refresh_token_value));
             let token_family_id = generate_uuid_v7();
-            let now = chrono::Utc::now();
-            let offline_max_expires_at =
-                offline_policy.map(|policy| now + chrono::Duration::seconds(policy.max_seconds));
+            let now = jiff::Timestamp::now();
+            let offline_max_expires_at = offline_policy
+                .map(|policy| now + jiff::SignedDuration::from_secs(policy.max_seconds));
             let refresh_expires_at = offline_policy
-                .map(|policy| now + chrono::Duration::seconds(policy.idle_seconds))
-                .or_else(|| Some(now + chrono::Duration::days(7)));
+                .map(|policy| now + jiff::SignedDuration::from_secs(policy.idle_seconds))
+                .or_else(|| Some(now + jiff::SignedDuration::from_hours((7) * 24)));
 
             let session = Session {
                 id: generate_uuid_v7(),
@@ -246,7 +247,7 @@ impl AuthorizationCodeFlow {
                 id_token_jti: None,
                 scope: scopes.clone(),
                 revoked: false,
-                expires_at: now + chrono::Duration::minutes(15),
+                expires_at: now + jiff::SignedDuration::from_mins(15),
                 refresh_expires_at,
                 offline_session,
                 offline_max_expires_at,
@@ -272,7 +273,7 @@ impl AuthorizationCodeFlow {
                 "token_type": token_type,
                 "expires_in": 900,
                 "refresh_token": refresh_token_value,
-                "refresh_expires_in": refresh_expires_at.map(|expiry| (expiry - now).num_seconds()),
+                "refresh_expires_in": refresh_expires_at.map(|expiry| (expiry - now).as_secs()),
                 "id_token": id_token,
                 "scope": scopes.join(" "),
             }))

@@ -10,6 +10,7 @@
 //!   cargo run -p oidc-wasm-dev -- status   # Show status
 //!   cargo run -p oidc-wasm-dev -- test     # Run smoke tests against a running WASM server
 //!   cargo run -p oidc-wasm-dev -- smoke    # One-shot start → smoke tests → shutdown
+//!   cargo run -p oidc-wasm-dev -- runtime-test  # Verify P3 HTTP, PostgreSQL and deadlines
 //!   cargo run -p oidc-wasm-dev -- e2e      # Run Playwright E2E against the running WASM proxy
 //!
 //! Dev Credentials (seeded on first start):
@@ -31,6 +32,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
+
+mod runtime_tests;
 
 // ─── Configuration ──────────────────────────────────────────────────────────
 
@@ -174,11 +177,12 @@ async fn main() -> Result<()> {
         "status" => cmd_status(&state).await,
         "test" => cmd_test(&state).await,
         "smoke" => cmd_smoke(&state).await,
+        "runtime-test" => runtime_tests::run(&state, &extra_args).await,
         "seed" => cmd_seed().await,
         "e2e" => cmd_e2e(extra_args).await,
         _ => {
             eprintln!(
-                "Usage: cargo run -p oidc-wasm-dev -- [start|stop|status|test|smoke|seed|e2e]"
+                "Usage: cargo run -p oidc-wasm-dev -- [start|stop|status|test|smoke|runtime-test [--skip-build]|seed|e2e]"
             );
             std::process::exit(1);
         }
@@ -288,7 +292,7 @@ async fn prepare_environment(state: &Arc<Mutex<WasmDevState>>) -> Result<()> {
 
     info!("═══════════════════════════════════════════════════════════════");
     info!("  OIDC WASM Dev Environment (two WASI apps behind one proxy)");
-    info!("  Target: wasm32-wasip2  |  Runtime: wasmtime serve");
+    info!("  Target: wasm32-wasip3  |  Runtime: wasmtime serve");
     info!("  Frontend: dedicated admin WASI app with embedded assets");
     info!("  Backend: dedicated OIDC/API WASI app");
     info!("═══════════════════════════════════════════════════════════════");
@@ -319,6 +323,8 @@ async fn proxy_base_url(state: &Arc<Mutex<WasmDevState>>) -> String {
         .and_then(|s| s.parse().ok())
     {
         port
+    } else if let Ok(runtime) = read_runtime_state() {
+        runtime.proxy_port
     } else {
         state.lock().await.proxy_port
     };
@@ -899,7 +905,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
                 );
                 user.email_verified = true;
                 user.enabled = true;
-                user.updated_at = chrono::Utc::now();
+                user.updated_at = jiff::Timestamp::now();
                 repo.update(&mut conn, &user)
                     .await
                     .map_err(|e| anyhow::anyhow!("user update: {e}"))?;
@@ -943,7 +949,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
                     attributes: serde_json::Value::Object(serde_json::Map::new()),
                     enabled: true,
                     deleted_at: None,
-                    updated_at: chrono::Utc::now(),
+                    updated_at: jiff::Timestamp::now(),
                 };
                 repo.create(&mut conn, &user)
                     .await
@@ -957,6 +963,39 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
             Err(e) => return Err(anyhow::anyhow!("user lookup: {e}")),
         }
     };
+
+    // Assign full realm-admin role to the seeded admin user (matches oidc-dev).
+    {
+        let pg_conn = wasi_pg_client::Connection::connect(&config)
+            .await
+            .context("seed: connect for admin role")?;
+        let mut conn = oidc_repository::Connection::from_pg_client(pg_conn);
+        let role_repo = oidc_repository::repositories::role_repo::RoleRepo;
+        let role = match role_repo
+            .find_by_name(&mut conn, realm_id, "realm-admin")
+            .await?
+        {
+            Some(role) => role,
+            None => {
+                let now = jiff::Timestamp::now();
+                let role = oidc_core::models::Role {
+                    id: oidc_core::utils::generate_uuid_v7(),
+                    realm_id,
+                    name: "realm-admin".into(),
+                    description: Some("Full realm administrator".into()),
+                    permissions: vec!["admin".into()],
+                    created_at: now,
+                    updated_at: now,
+                    client_id: None,
+                };
+                role_repo.create(&mut conn, &role).await?;
+                role
+            }
+        };
+        oidc_repository::repositories::user_role_repo::UserRoleRepo
+            .assign(&mut conn, user_id, role.id)
+            .await?;
+    }
 
     // 3. Clients
     info!("Step 3/5: OIDC clients...");
@@ -1152,15 +1191,16 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
 // ─── WASM Build ─────────────────────────────────────────────────────────────
 
 async fn build_wasm_package(package: &str) -> Result<()> {
-    info!("Building WASM component `{package}` (wasm32-wasip2)...");
+    info!("Building WASM component `{package}` (wasm32-wasip3)...");
 
     let build = Command::new("cargo")
         .args([
             "build",
+            "--locked",
             "-p",
             package,
             "--target",
-            "wasm32-wasip2",
+            "wasm32-wasip3",
             "--release",
         ])
         .stdout(Stdio::inherit())
@@ -1181,12 +1221,27 @@ async fn build_wasm_package(package: &str) -> Result<()> {
 
 fn wasm_component_path(package: &str) -> String {
     format!(
-        "target/wasm32-wasip2/release/{}.wasm",
+        "target/wasm32-wasip3/release/{}.wasm",
         package.replace('-', "_")
     )
 }
 
 // ─── Wasmtime Serve ─────────────────────────────────────────────────────────
+
+fn wasmtime_serve_command(bind_address: &str, port: u16) -> Command {
+    let mut command = Command::new("wasmtime");
+    command
+        .arg("serve")
+        .args(["-W", "component-model-async=y"])
+        .arg("--addr")
+        .arg(format!("{bind_address}:{port}"))
+        .args(["--max-instance-reuse-count", "1000"])
+        .args(["--idle-instance-timeout", "300s"])
+        .args(["-S", "cli=y", "-S", "p3=y"])
+        .args(["-S", "inherit-env=y", "-S", "inherit-network=y"])
+        .args(["-S", "tcp=y", "-S", "allow-ip-name-lookup=y"]);
+    command
+}
 
 async fn start_backend_wasmtime(state: &Arc<Mutex<WasmDevState>>) -> Result<()> {
     let port = {
@@ -1212,44 +1267,23 @@ async fn start_backend_wasmtime(state: &Arc<Mutex<WasmDevState>>) -> Result<()> 
 
     info!("Starting backend WASM via wasmtime serve on port {port}...");
 
-    let mut cmd = Command::new("wasmtime");
-    cmd.arg("serve")
-        .arg("-W")
-        .arg("component-model-async=y")
-        .arg("--addr")
-        .arg(format!("{BIND_ADDRESS}:{port}"))
-        .arg("--max-instance-reuse-count")
-        .arg("1000")
-        .arg("--idle-instance-timeout")
-        .arg("300s")
-        .arg("-S")
-        .arg("cli=y")
-        .arg("-S")
-        .arg("p3=y")
-        .arg("-S")
-        .arg("inherit-env=y")
-        .arg("-S")
-        .arg("inherit-network=y")
-        .arg("-S")
-        .arg("tcp=y")
-        .arg("-S")
-        .arg("allow-ip-name-lookup=y")
-        .arg("--env")
-        .arg(format!("OIDC_DATABASE_URL={}", &db_url))
+    let mut cmd = wasmtime_serve_command(BIND_ADDRESS, port);
+    cmd.arg("--env")
+        .arg(format!("OIDC_DATABASE_URL={db_url}"))
         .arg("--env")
         .arg(format!("OIDC_SERVER_PORT={}", port))
         .arg("--env")
         .arg(format!("OIDC_SERVER_BIND_ADDRESS={}", BIND_ADDRESS))
         .arg("--env")
-        .arg(format!("OIDC_ENCRYPTION_KEY={}", &encryption_key))
+        .arg(format!("OIDC_ENCRYPTION_KEY={encryption_key}"))
         .arg("--env")
-        .arg(format!("OIDC_PAIRWISE_SALT={}", &pairwise_salt))
+        .arg(format!("OIDC_PAIRWISE_SALT={pairwise_salt}"))
         .arg("--env")
-        .arg(format!("OIDC_SIGNING_KEY={}", &rsa_pem))
+        .arg(format!("OIDC_SIGNING_KEY={rsa_pem}"))
         .arg("--env")
         .arg("OIDC_SIGNING_KID=key-1")
         .arg("--env")
-        .arg(format!("OIDC_ED25519_KEY={}", &ed25519_pem))
+        .arg(format!("OIDC_ED25519_KEY={ed25519_pem}"))
         .arg("--env")
         .arg("OIDC_ED25519_KID=ed-key-1")
         .arg("--env")
@@ -1295,25 +1329,8 @@ async fn start_frontend_wasmtime(state: &Arc<Mutex<WasmDevState>>) -> Result<()>
 
     info!("Starting frontend WASM via wasmtime serve on port {port}...");
 
-    let mut cmd = Command::new("wasmtime");
-    cmd.arg("serve")
-        .arg("--addr")
-        .arg(format!("{BIND_ADDRESS}:{port}"))
-        .arg("--max-instance-reuse-count")
-        .arg("1000")
-        .arg("--idle-instance-timeout")
-        .arg("300s")
-        .arg("-S")
-        .arg("cli=y")
-        .arg("-S")
-        .arg("inherit-env=y")
-        .arg("-S")
-        .arg("inherit-network=y")
-        .arg("-S")
-        .arg("tcp=y")
-        .arg("-S")
-        .arg("allow-ip-name-lookup=y")
-        .arg("--env")
+    let mut cmd = wasmtime_serve_command(BIND_ADDRESS, port);
+    cmd.arg("--env")
         .arg("RUST_LOG=trace")
         .arg(&wasm_path)
         .stdout(Stdio::piped())

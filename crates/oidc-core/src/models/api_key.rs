@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,15 +23,15 @@ pub struct ApiKey {
     /// Number of requests made with this key.
     pub request_count: i64,
     /// Optional expiration timestamp.
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
     /// Last usage timestamp.
-    pub last_used_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<Timestamp>,
     /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// ID of the user who created this key.
     pub created_by: Option<Uuid>,
     /// When this key was rotated (old key grace period).
-    pub rotated_at: Option<DateTime<Utc>>,
+    pub rotated_at: Option<Timestamp>,
 }
 
 impl std::fmt::Debug for ApiKey {
@@ -52,7 +52,7 @@ impl std::fmt::Debug for ApiKey {
 impl ApiKey {
     /// Check if the key is expired.
     pub fn is_expired(&self) -> bool {
-        self.expires_at.is_some_and(|exp| Utc::now() > exp)
+        self.expires_at.is_some_and(|exp| Timestamp::now() > exp)
     }
 
     /// Check if the key is active (not revoked, not expired).

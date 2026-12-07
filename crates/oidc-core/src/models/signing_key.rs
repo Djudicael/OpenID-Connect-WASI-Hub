@@ -19,21 +19,25 @@ pub struct SigningKey {
     /// Whether this key is currently active for signing.
     pub active: bool,
     /// When the key was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
     /// Optional expiration timestamp.
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: Option<jiff::Timestamp>,
     /// When the key was retired (no longer used for signing new tokens).
-    pub retired_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub retired_at: Option<jiff::Timestamp>,
 }
 
 /// Supported signing algorithms.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "UPPERCASE")]
 pub enum Algorithm {
     /// RS256 (RSA with SHA-256).
+    #[serde(rename = "RS256")]
     Rs256,
     /// EdDSA (Ed25519).
+    #[serde(rename = "EdDSA", alias = "EDDSA")]
     EdDSA,
+    /// ML-DSA-65 (FIPS 204 post-quantum signature, opt-in).
+    #[serde(rename = "ML-DSA-65")]
+    MlDsa65,
 }
 
 impl std::fmt::Display for Algorithm {
@@ -41,6 +45,7 @@ impl std::fmt::Display for Algorithm {
         match self {
             Algorithm::Rs256 => write!(f, "RS256"),
             Algorithm::EdDSA => write!(f, "EdDSA"),
+            Algorithm::MlDsa65 => write!(f, "ML-DSA-65"),
         }
     }
 }

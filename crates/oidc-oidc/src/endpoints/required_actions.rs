@@ -1,5 +1,5 @@
 use axum::Json;
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use oidc_core::{
     OidcError,
     models::{AuthenticationFlowConfig, Realm, RequiredActionKind, RequiredActionSession, User},
@@ -110,7 +110,7 @@ pub async fn create_challenge(
         user_id: user.id,
         realm_id: realm.id,
         client_id,
-        expires_at: Utc::now() + Duration::minutes(ACTION_SESSION_MINUTES),
+        expires_at: Timestamp::now() + SignedDuration::from_mins(ACTION_SESSION_MINUTES),
         used_at: None,
     };
     RequiredActionRepo.create_session(conn, &session).await?;

@@ -117,8 +117,8 @@ pub async fn device_authorization_handler(
         ));
     }
 
-    let now = chrono::Utc::now();
-    let expires_at = now + chrono::Duration::seconds(900); // 15 minutes
+    let now = jiff::Timestamp::now();
+    let expires_at = now + jiff::SignedDuration::from_secs(900); // 15 minutes
 
     let dc = DeviceCode {
         id: generate_uuid_v7(),
@@ -184,7 +184,7 @@ async fn authenticate_client_device(
                 })?;
 
                 let endpoint = state.device_authorization_endpoint_uri();
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 JwtTokenService::verify_client_assertion(
                     assertion, jwks, &endpoint, &client_id, now,
                 )?;
@@ -207,7 +207,7 @@ async fn authenticate_client_device(
                 })?;
 
                 let endpoint = state.device_authorization_endpoint_uri();
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 crate::tokens::jwt_service::verify_client_secret_jwt(
                     assertion,
                     &client_secret,

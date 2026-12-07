@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -80,8 +80,8 @@ pub struct ClientPolicyProfile {
     pub name: String,
     pub description: Option<String>,
     pub executors: Vec<ClientPolicyExecutor>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -94,8 +94,8 @@ pub struct ClientPolicy {
     pub priority: i32,
     pub conditions: Vec<ClientPolicyCondition>,
     pub profile_ids: Vec<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn applies_conditions_and_reports_every_violation() {
         let c = client();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let profile = ClientPolicyProfile {
             id: Uuid::now_v7(),
             realm_id: c.realm_id,

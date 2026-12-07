@@ -75,8 +75,8 @@ impl GroupRepo {
                 &entity.name,
                 &entity.description,
                 &entity.parent_id,
-                &entity.created_at,
-                &entity.updated_at,
+                &mapper::ts(entity.created_at),
+                &mapper::ts(entity.updated_at),
             ],
         )
         .await

@@ -31,7 +31,7 @@ impl ClientPolicyRepo {
     ) -> Result<(), OidcError> {
         let executors = serde_json::to_value(&v.executors)
             .map_err(|e| OidcError::InvalidInput(e.to_string()))?;
-        conn.execute_params("INSERT INTO client_policy_profiles(id,realm_id,name,description,executors,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&v.id,&v.realm_id,&v.name,&v.description,&executors,&v.created_at,&v.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO client_policy_profiles(id,realm_id,name,description,executors,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&v.id,&v.realm_id,&v.name,&v.description,&executors,&mapper::ts(v.created_at),&mapper::ts(v.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
     pub async fn update_profile(
@@ -41,7 +41,7 @@ impl ClientPolicyRepo {
     ) -> Result<(), OidcError> {
         let executors = serde_json::to_value(&v.executors)
             .map_err(|e| OidcError::InvalidInput(e.to_string()))?;
-        conn.execute_params("UPDATE client_policy_profiles SET name=$2,description=$3,executors=$4,updated_at=$5 WHERE id=$1",&[&v.id,&v.name,&v.description,&executors,&v.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("UPDATE client_policy_profiles SET name=$2,description=$3,executors=$4,updated_at=$5 WHERE id=$1",&[&v.id,&v.name,&v.description,&executors,&mapper::ts(v.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
     pub async fn delete_profile(&self, conn: &mut Connection, id: Uuid) -> Result<(), OidcError> {
@@ -89,7 +89,7 @@ impl ClientPolicyRepo {
             .map_err(|e| OidcError::InvalidInput(e.to_string()))?;
         let profiles = serde_json::to_value(&v.profile_ids)
             .map_err(|e| OidcError::InvalidInput(e.to_string()))?;
-        conn.execute_params("INSERT INTO client_policies(id,realm_id,name,description,enabled,priority,conditions,profile_ids,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",&[&v.id,&v.realm_id,&v.name,&v.description,&v.enabled,&v.priority,&conditions,&profiles,&v.created_at,&v.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO client_policies(id,realm_id,name,description,enabled,priority,conditions,profile_ids,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",&[&v.id,&v.realm_id,&v.name,&v.description,&v.enabled,&v.priority,&conditions,&profiles,&mapper::ts(v.created_at),&mapper::ts(v.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
     pub async fn update_policy(
@@ -101,7 +101,7 @@ impl ClientPolicyRepo {
             .map_err(|e| OidcError::InvalidInput(e.to_string()))?;
         let profiles = serde_json::to_value(&v.profile_ids)
             .map_err(|e| OidcError::InvalidInput(e.to_string()))?;
-        conn.execute_params("UPDATE client_policies SET name=$2,description=$3,enabled=$4,priority=$5,conditions=$6,profile_ids=$7,updated_at=$8 WHERE id=$1",&[&v.id,&v.name,&v.description,&v.enabled,&v.priority,&conditions,&profiles,&v.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("UPDATE client_policies SET name=$2,description=$3,enabled=$4,priority=$5,conditions=$6,profile_ids=$7,updated_at=$8 WHERE id=$1",&[&v.id,&v.name,&v.description,&v.enabled,&v.priority,&conditions,&profiles,&mapper::ts(v.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
     pub async fn delete_policy(&self, conn: &mut Connection, id: Uuid) -> Result<(), OidcError> {

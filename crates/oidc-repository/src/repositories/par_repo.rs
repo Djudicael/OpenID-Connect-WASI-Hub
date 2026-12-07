@@ -34,9 +34,9 @@ impl ParRepo {
                 &entity.realm_id,
                 &entity.request_uri_token,
                 &entity.request_params,
-                &entity.expires_at,
+                &mapper::ts(entity.expires_at),
                 &entity.used,
-                &entity.created_at,
+                &mapper::ts(entity.created_at),
             ],
         )
         .await

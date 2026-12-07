@@ -810,7 +810,10 @@ async fn test_offline_access_rotates_survives_logout_and_revokes_as_a_family() {
         .unwrap();
     assert!(first_session.offline_session);
     let absolute_expiry = first_session.offline_max_expires_at.unwrap();
-    assert_eq!((absolute_expiry - first_session.created_at).num_days(), 40);
+    assert_eq!(
+        (absolute_expiry - first_session.created_at).as_hours() / 24,
+        40
+    );
 
     let logout = app
         .client()
@@ -1003,7 +1006,7 @@ async fn test_uma_ticket_rpt_entitlement_enforcement_and_revocation() {
         .parse()
         .unwrap();
 
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let policy = AuthorizationPolicy {
         id: uuid::Uuid::now_v7(),
         realm_id: app.master_realm_id(),
@@ -3052,7 +3055,7 @@ async fn test_userinfo_profile_scope_returns_standard_claims() {
         user.locale = "fr".to_string();
         user.phone_number = Some("+33612345678".to_string());
         user.phone_number_verified = Some(true);
-        user.updated_at = chrono::Utc::now();
+        user.updated_at = jiff::Timestamp::now();
         let _ = oidc_repository::repositories::user_repo::UserRepo
             .create(&mut conn, &user)
             .await;

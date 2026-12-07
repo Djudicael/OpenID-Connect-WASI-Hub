@@ -409,7 +409,7 @@ async fn cmd_wasm() -> Result<()> {
             "-p",
             "openid-connect-wasi",
             "--target",
-            "wasm32-wasip2",
+            "wasm32-wasip3",
             "--release",
         ])
         .stdout(Stdio::inherit())
@@ -446,27 +446,35 @@ async fn cmd_wasm() -> Result<()> {
     let dev_keys = oidc_oidc::tokens::keygen::generate_realm_keys(uuid::Uuid::nil())
         .map_err(|error| anyhow::anyhow!("failed to generate development signing keys: {error}"))?;
 
-    let wasm_path = "target/wasm32-wasip2/release/openid_connect_wasi.wasm";
+    let wasm_path = "target/wasm32-wasip3/release/openid_connect_wasi.wasm";
     info!("Starting WASM component via wasmtime on port {port}...");
 
     let mut cmd = Command::new("wasmtime");
-    cmd.arg("run")
+    cmd.arg("serve")
+        .arg("--addr")
+        .arg(format!("{BIND_ADDRESS}:{port}"))
         .arg("-W")
         .arg("component-model-async=y")
         .arg("-S")
         .arg("p3=y")
+        .arg("-S")
+        .arg("cli=y")
+        .arg("-S")
+        .arg("tcp=y")
+        .arg("-S")
+        .arg("allow-ip-name-lookup=y")
         .arg("--wasi")
         .arg("inherit-network")
         .arg("--wasi")
         .arg("inherit-env")
         .arg("--env")
-        .arg(format!("OIDC_DATABASE_URL={}", &db_url))
+        .arg(format!("OIDC_DATABASE_URL={db_url}"))
         .arg("--env")
         .arg(format!("OIDC_SERVER_PORT={}", port))
         .arg("--env")
         .arg(format!("OIDC_SERVER_BIND_ADDRESS={}", BIND_ADDRESS))
         .arg("--env")
-        .arg(format!("OIDC_ENCRYPTION_KEY={}", &encryption_key))
+        .arg(format!("OIDC_ENCRYPTION_KEY={encryption_key}"))
         .arg("--env")
         .arg(format!("OIDC_SIGNING_KEY={}", dev_keys.rsa_private_pem))
         .arg("--env")
@@ -1022,7 +1030,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
                 );
                 user.email_verified = true;
                 user.enabled = true;
-                user.updated_at = chrono::Utc::now();
+                user.updated_at = jiff::Timestamp::now();
                 repo.update(&mut conn, &user)
                     .await
                     .map_err(|e| anyhow::anyhow!("user update: {e}"))?;
@@ -1066,7 +1074,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
                     attributes: serde_json::Value::Object(serde_json::Map::new()),
                     enabled: true,
                     deleted_at: None,
-                    updated_at: chrono::Utc::now(),
+                    updated_at: jiff::Timestamp::now(),
                 };
                 repo.create(&mut conn, &user)
                     .await
@@ -1096,7 +1104,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
         {
             Some(role) => role,
             None => {
-                let now = chrono::Utc::now();
+                let now = jiff::Timestamp::now();
                 let role = oidc_core::models::Role {
                     id: oidc_core::utils::generate_uuid_v7(),
                     realm_id,

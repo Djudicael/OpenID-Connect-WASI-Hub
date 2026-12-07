@@ -42,7 +42,7 @@ impl CibaRepo {
         conn: &mut Connection,
         r: &CibaAuthenticationRequest,
     ) -> Result<(), OidcError> {
-        conn.execute_params("INSERT INTO ciba_authentication_requests (id,auth_req_id_hash,auth_req_id_encrypted,client_id,realm_id,user_id,scope,binding_message,request_context,client_notification_token_encrypted,delivery_mode,client_notification_endpoint,status,interval_seconds,last_polled_at,requested_acr,auth_time,acr,amr,expires_at,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)", &[&r.id,&r.auth_req_id_hash,&r.auth_req_id_encrypted,&r.client_id,&r.realm_id,&r.user_id,&mapper::to_json_value_vec(&r.scope),&r.binding_message,&r.request_context,&r.client_notification_token_encrypted,&r.delivery_mode,&r.client_notification_endpoint,&r.status,&r.interval_seconds,&r.last_polled_at,&mapper::to_json_value_vec(&r.requested_acr),&r.auth_time,&r.acr,&mapper::to_json_value_vec(&r.amr),&r.expires_at,&r.created_at,&r.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO ciba_authentication_requests (id,auth_req_id_hash,auth_req_id_encrypted,client_id,realm_id,user_id,scope,binding_message,request_context,client_notification_token_encrypted,delivery_mode,client_notification_endpoint,status,interval_seconds,last_polled_at,requested_acr,auth_time,acr,amr,expires_at,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)", &[&r.id,&r.auth_req_id_hash,&r.auth_req_id_encrypted,&r.client_id,&r.realm_id,&r.user_id,&mapper::to_json_value_vec(&r.scope),&r.binding_message,&r.request_context,&r.client_notification_token_encrypted,&r.delivery_mode,&r.client_notification_endpoint,&r.status,&r.interval_seconds,&mapper::ts(r.last_polled_at),&mapper::to_json_value_vec(&r.requested_acr),&mapper::ts(r.auth_time),&r.acr,&mapper::to_json_value_vec(&r.amr),&mapper::ts(r.expires_at),&mapper::ts(r.created_at),&mapper::ts(r.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 
@@ -108,11 +108,11 @@ impl CibaRepo {
         id: Uuid,
         user_id: Uuid,
         status: &str,
-        auth_time: chrono::DateTime<chrono::Utc>,
+        auth_time: jiff::Timestamp,
         acr: &str,
         amr: &[String],
     ) -> Result<u64, OidcError> {
-        conn.execute_params("UPDATE ciba_authentication_requests SET status=$3,auth_time=$4,acr=$5,amr=$6,updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status='pending' AND expires_at>NOW()", &[&id,&user_id,&status,&auth_time,&acr,&mapper::to_json_value_vec(amr)]).await.map_err(mapper::pg_err)
+        conn.execute_params("UPDATE ciba_authentication_requests SET status=$3,auth_time=$4,acr=$5,amr=$6,updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status='pending' AND expires_at>NOW()", &[&id,&user_id,&status,&mapper::ts(auth_time),&acr,&mapper::to_json_value_vec(amr)]).await.map_err(mapper::pg_err)
     }
 
     pub async fn record_poll(

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -17,8 +17,8 @@ pub struct Organization {
     /// Top-level attribute names that may be exposed in OIDC claims.
     pub claim_attribute_names: Vec<String>,
     pub redirect_url: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl Organization {
@@ -50,7 +50,7 @@ impl Organization {
         if self
             .claim_attribute_names
             .iter()
-            .any(|name| name.is_empty() || name.len() > 100 || !self.attributes.get(name).is_some())
+            .any(|name| name.is_empty() || name.len() > 100 || self.attributes.get(name).is_none())
         {
             return Err(OidcError::InvalidInput(
                 "claim attribute names must reference organization attributes".into(),
@@ -123,7 +123,7 @@ pub struct OrganizationMembership {
     pub organization_id: Uuid,
     pub user_id: Uuid,
     pub kind: OrganizationMembershipKind,
-    pub joined_at: DateTime<Utc>,
+    pub joined_at: Timestamp,
 }
 
 /// Member summary returned by organization management APIs.
@@ -136,7 +136,7 @@ pub struct OrganizationMember {
     pub family_name: Option<String>,
     pub enabled: bool,
     pub kind: OrganizationMembershipKind,
-    pub joined_at: DateTime<Utc>,
+    pub joined_at: Timestamp,
 }
 
 /// Association between an organization and a realm identity provider.
@@ -178,9 +178,9 @@ pub struct OrganizationInvitation {
     pub token_hash: String,
     pub status: OrganizationInvitationStatus,
     pub invited_by: Option<Uuid>,
-    pub expires_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
-    pub accepted_at: Option<DateTime<Utc>>,
+    pub expires_at: Timestamp,
+    pub created_at: Timestamp,
+    pub accepted_at: Option<Timestamp>,
 }
 
 #[cfg(test)]
@@ -197,8 +197,8 @@ mod tests {
             attributes: serde_json::json!({"plan": ["enterprise"]}),
             claim_attribute_names: vec!["plan".into()],
             redirect_url: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 

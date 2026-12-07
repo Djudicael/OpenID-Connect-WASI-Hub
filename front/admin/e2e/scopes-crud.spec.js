@@ -24,7 +24,7 @@ test.describe('Scopes CRUD', () => {
     const inputs = page.locator('.field-input');
     await inputs.nth(0).fill(scopeName);
     await inputs.nth(1).fill(scopeDescription);
-    await page.locator('c-modal[title="Create Scope"] >> text=Create').last().click();
+    await page.locator('c-modal[title="Create Scope"] c-button:has-text("Create")').click();
 
     await expect(page.locator('[role="dialog"][aria-label="Create Scope"]')).toBeHidden({ timeout: 10000 });
     await expect(page.locator(`tr:has-text("${scopeName}")`)).toBeVisible({ timeout: 10000 });

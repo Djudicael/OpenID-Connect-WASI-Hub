@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -63,9 +63,9 @@ pub struct Workflow {
     pub conditions: Vec<WorkflowCondition>,
     pub steps: Vec<WorkflowStep>,
     pub schedule: Option<WorkflowSchedule>,
-    pub last_scheduled_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub last_scheduled_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl Workflow {
@@ -181,12 +181,12 @@ pub struct WorkflowExecution {
     pub status: WorkflowExecutionStatus,
     pub current_step: i32,
     pub attempts: i32,
-    pub next_run_at: DateTime<Utc>,
+    pub next_run_at: Timestamp,
     pub last_error: Option<String>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub started_at: Option<Timestamp>,
+    pub completed_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[cfg(test)]
@@ -194,7 +194,7 @@ mod tests {
     use super::*;
     #[test]
     fn validates_workflow_limits() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let value = Workflow {
             id: Uuid::nil(),
             realm_id: Uuid::nil(),

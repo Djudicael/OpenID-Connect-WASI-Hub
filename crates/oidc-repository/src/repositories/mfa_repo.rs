@@ -37,7 +37,7 @@ impl MfaRepo {
     ) -> Result<(), OidcError> {
         conn.execute_params(
             "INSERT INTO user_totp_credentials(id,user_id,secret_encrypted,label,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id) DO UPDATE SET secret_encrypted=EXCLUDED.secret_encrypted,label=EXCLUDED.label,created_at=EXCLUDED.created_at,last_used_at=NULL",
-            &[&value.id,&value.user_id,&value.secret_encrypted,&value.label,&value.created_at],
+            &[&value.id,&value.user_id,&value.secret_encrypted,&value.label,&mapper::ts(value.created_at)],
         ).await.map_err(mapper::pg_err)?;
         Ok(())
     }
@@ -89,7 +89,7 @@ impl MfaRepo {
         conn: &mut Connection,
         value: &WebauthnCredential,
     ) -> Result<(), OidcError> {
-        conn.execute_params("INSERT INTO user_webauthn_credentials(id,user_id,credential_id,credential,label,created_at) VALUES($1,$2,$3,$4,$5,$6)", &[&value.id,&value.user_id,&value.credential_id,&value.credential,&value.label,&value.created_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO user_webauthn_credentials(id,user_id,credential_id,credential,label,created_at) VALUES($1,$2,$3,$4,$5,$6)", &[&value.id,&value.user_id,&value.credential_id,&value.credential,&value.label,&mapper::ts(value.created_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 
@@ -225,7 +225,7 @@ impl MfaRepo {
         conn: &mut Connection,
         value: &MfaCeremony,
     ) -> Result<(), OidcError> {
-        conn.execute_params("INSERT INTO mfa_ceremonies(id,token_hash,user_id,realm_id,client_id,purpose,state,attempts,expires_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", &[&value.id,&value.token_hash,&value.user_id,&value.realm_id,&value.client_id,&value.purpose,&value.state,&value.attempts,&value.expires_at,&value.created_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO mfa_ceremonies(id,token_hash,user_id,realm_id,client_id,purpose,state,attempts,expires_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", &[&value.id,&value.token_hash,&value.user_id,&value.realm_id,&value.client_id,&value.purpose,&value.state,&value.attempts,&mapper::ts(value.expires_at),&mapper::ts(value.created_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 

@@ -58,7 +58,7 @@ impl AuthCodeRepo {
                 &entity.response_type.to_string(),
                 &mapper::to_json_value_vec(&entity.acr_values),
                 &mapper::to_json_value_vec(&entity.claims_locales),
-                &entity.expires_at,
+                &mapper::ts(entity.expires_at),
                 &entity.response_mode,
                 &entity.authorization_details,
                 &mapper::to_json_value_vec(&entity.resource),

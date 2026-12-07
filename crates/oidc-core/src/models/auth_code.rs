@@ -92,7 +92,7 @@ pub struct AuthCode {
     /// OIDC Core §3.1.2.1 / §5.2 claims_locales from the authorization request.
     pub claims_locales: Vec<String>,
     /// When the authorization code expires.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
     /// RFC 9101 JARM response_mode from the authorization request.
     pub response_mode: Option<String>,
     /// RFC 9396 RAR authorization_details from the authorization request.

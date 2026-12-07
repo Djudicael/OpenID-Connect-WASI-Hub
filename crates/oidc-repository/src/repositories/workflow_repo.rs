@@ -1,4 +1,4 @@
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use oidc_core::{
     OidcError,
     models::{
@@ -108,7 +108,7 @@ impl WorkflowRepo {
         let steps = json!(value.steps);
         let schedule = serde_json::to_value(&value.schedule)
             .map_err(|e| OidcError::InvalidInput(e.to_string()))?;
-        conn.execute_params("INSERT INTO workflows(id,realm_id,name,description,enabled,trigger_events,conditions,steps,schedule_config,last_scheduled_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",&[&value.id,&value.realm_id,&value.name,&value.description,&value.enabled,&events,&conditions,&steps,&schedule,&value.last_scheduled_at,&value.created_at,&value.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("INSERT INTO workflows(id,realm_id,name,description,enabled,trigger_events,conditions,steps,schedule_config,last_scheduled_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",&[&value.id,&value.realm_id,&value.name,&value.description,&value.enabled,&events,&conditions,&steps,&schedule,&mapper::ts(value.last_scheduled_at),&mapper::ts(value.created_at),&mapper::ts(value.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
     pub async fn update(&self, conn: &mut Connection, value: &Workflow) -> Result<(), OidcError> {
@@ -118,7 +118,7 @@ impl WorkflowRepo {
         let steps = json!(value.steps);
         let schedule = serde_json::to_value(&value.schedule)
             .map_err(|e| OidcError::InvalidInput(e.to_string()))?;
-        conn.execute_params("UPDATE workflows SET name=$2,description=$3,enabled=$4,trigger_events=$5,conditions=$6,steps=$7,schedule_config=$8,updated_at=$9 WHERE id=$1 AND deleted_at IS NULL",&[&value.id,&value.name,&value.description,&value.enabled,&events,&conditions,&steps,&schedule,&value.updated_at]).await.map_err(mapper::pg_err)?;
+        conn.execute_params("UPDATE workflows SET name=$2,description=$3,enabled=$4,trigger_events=$5,conditions=$6,steps=$7,schedule_config=$8,updated_at=$9 WHERE id=$1 AND deleted_at IS NULL",&[&value.id,&value.name,&value.description,&value.enabled,&events,&conditions,&steps,&schedule,&mapper::ts(value.updated_at)]).await.map_err(mapper::pg_err)?;
         Ok(())
     }
     pub async fn delete(&self, conn: &mut Connection, id: Uuid) -> Result<(), OidcError> {
@@ -159,11 +159,11 @@ impl WorkflowRepo {
             return Ok(None);
         }
         let id = generate_uuid_v7();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let delay = workflow.steps.first().map(|s| s.after_seconds).unwrap_or(0);
-        let next = now + Duration::seconds(delay);
+        let next = now + SignedDuration::from_secs(delay);
         let status = if delay > 0 { "waiting" } else { "queued" };
-        let inserted=conn.execute_params("INSERT INTO workflow_executions(id,workflow_id,realm_id,user_id,trigger_event,status,current_step,attempts,next_run_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,0,0,$7,$8,$8) ON CONFLICT DO NOTHING",&[&id,&workflow.id,&workflow.realm_id,&user_id,&trigger_event,&status,&next,&now]).await.map_err(mapper::pg_err)?;
+        let inserted=conn.execute_params("INSERT INTO workflow_executions(id,workflow_id,realm_id,user_id,trigger_event,status,current_step,attempts,next_run_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,0,0,$7,$8,$8) ON CONFLICT DO NOTHING",&[&id,&workflow.id,&workflow.realm_id,&user_id,&trigger_event,&status,&mapper::ts(next),&mapper::ts(now)]).await.map_err(mapper::pg_err)?;
         if inserted == 0 {
             Ok(None)
         } else {
@@ -259,12 +259,12 @@ impl WorkflowRepo {
                 .map(Self::map_workflow)
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let now = Utc::now();
+        let now = Timestamp::now();
         for workflow in workflows.into_iter().filter(|w| {
             w.enabled
                 && w.schedule.as_ref().is_some_and(|s| {
                     w.last_scheduled_at
-                        .is_none_or(|last| last + Duration::seconds(s.every_seconds) <= now)
+                        .is_none_or(|last| last + SignedDuration::from_secs(s.every_seconds) <= now)
                 })
         }) {
             let schedule = workflow.schedule.as_ref().unwrap();
@@ -281,7 +281,7 @@ impl WorkflowRepo {
             }
             conn.execute_params(
                 "UPDATE workflows SET last_scheduled_at=$2,updated_at=$2 WHERE id=$1",
-                &[&workflow.id, &now],
+                &[&workflow.id, &mapper::ts(now)],
             )
             .await
             .map_err(mapper::pg_err)?;
@@ -363,8 +363,8 @@ impl WorkflowRepo {
             }
             let delay = workflow.steps[execution.current_step as usize].after_seconds;
             if delay > 0 {
-                let next = Utc::now() + Duration::seconds(delay);
-                conn.execute_params("UPDATE workflow_executions SET status='waiting',current_step=$2,next_run_at=$3,updated_at=NOW() WHERE id=$1",&[&id,&execution.current_step,&next]).await.map_err(mapper::pg_err)?;
+                let next = Timestamp::now() + SignedDuration::from_secs(delay);
+                conn.execute_params("UPDATE workflow_executions SET status='waiting',current_step=$2,next_run_at=$3,updated_at=NOW() WHERE id=$1",&[&id,&execution.current_step,&mapper::ts(next)]).await.map_err(mapper::pg_err)?;
                 return Ok(WorkflowExecutionStatus::Waiting);
             }
             conn.execute_params(

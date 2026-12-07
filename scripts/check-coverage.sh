@@ -11,7 +11,7 @@
 #   - cargo-llvm-cov (installed automatically if missing)
 #
 # Notes:
-#   - Coverage only works for native targets (not wasm32-wasip2).
+#   - Coverage only works for native targets (not wasm32-wasip3).
 #   - integration-tests and oidc-dev are excluded (they require Docker/process deps).
 # =============================================================================
 

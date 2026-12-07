@@ -227,7 +227,7 @@ WHERE datname = current_database();
 ### 9.7 — WASM Artifact Size
 
 ```bash
-ls -lh target/wasm32-wasip2/release/openid_connect_wasi.wasm
+ls -lh target/wasm32-wasip3/release/openid_connect_wasi.wasm
 ```
 
 Must be < 20 MB.
@@ -236,7 +236,7 @@ Must be < 20 MB.
 
 ```bash
 time sh -c 'wasmtime run --wasi inherit-network --wasi inherit-env \
-  target/wasm32-wasip2/release/openid_connect_wasi.wasm & \
+  target/wasm32-wasip3/release/openid_connect_wasi.wasm & \
   until curl -s http://localhost:8080/health > /dev/null; do sleep 0.1; done'
 ```
 

@@ -59,8 +59,8 @@ VERSION="${VERSION//\//-}"
 PACKAGE_NAME="${PACKAGE_PREFIX}-${VERSION}"
 PACKAGE_DIR="${OUTPUT_DIR}/${PACKAGE_NAME}"
 ARCHIVE_PATH="${OUTPUT_DIR}/${PACKAGE_NAME}.tar.gz"
-FRONTEND_WASM_PATH="${PROJECT_ROOT}/target/wasm32-wasip2/release/oidc_admin_wasi.wasm"
-BACKEND_WASM_PATH="${PROJECT_ROOT}/target/wasm32-wasip2/release/openid_connect_wasi.wasm"
+FRONTEND_WASM_PATH="${PROJECT_ROOT}/target/wasm32-wasip3/release/oidc_admin_wasi.wasm"
+BACKEND_WASM_PATH="${PROJECT_ROOT}/target/wasm32-wasip3/release/openid_connect_wasi.wasm"
 FRONTEND_DIR="${PROJECT_ROOT}/front/admin"
 FRONTEND_DIST_DIR="${FRONTEND_DIR}/dist"
 
@@ -78,8 +78,8 @@ if [[ "$SKIP_BUILD" == "false" ]]; then
     echo "[2/4] Building release WASM artifacts..."
     (
         cd "$PROJECT_ROOT"
-        cargo build -p oidc-admin-wasi --target wasm32-wasip2 --release
-        cargo build -p openid-connect-wasi --target wasm32-wasip2 --release
+        cargo build --locked -p oidc-admin-wasi --target wasm32-wasip3 --release
+        cargo build --locked -p openid-connect-wasi --target wasm32-wasip3 --release
     )
 else
     echo "[1/4] Skipping builds (--skip-build)"

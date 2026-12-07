@@ -1,9 +1,14 @@
 [build]
 # Default to native target for dev/tests.
-# Use --target wasm32-wasip2 for WASI builds.
+# Use --target wasm32-wasip3 for WASI builds.
 
-[target.wasm32-wasip2]
-runner = "wasmtime run --wasi inherit-network --wasi inherit-env"
+[env]
+# Use aws-lc-sys pregenerated bindings on wasm32-wasip3 (avoids host libclang target mismatch).
+AWS_LC_SYS_EXTERNAL_BINDGEN = { value = "0", force = false }
+
+[target.wasm32-wasip3]
+# HTTP cdylib components are started explicitly with `wasmtime serve` (README).
+runner = "wasmtime run -W component-model-async=y -S p3=y -S cli=y -S inherit-network=y -S inherit-env=y -S tcp=y -S allow-ip-name-lookup=y"
 
 [profile.release]
 opt-level = 3

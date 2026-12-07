@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::utils::generate_uuid_v7;
 use oidc_core::{
     OidcError,
@@ -98,7 +98,7 @@ async fn audit(
         details: json!({}),
         ip_address: None,
         user_agent: None,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     if let Err(e) = AuditEventRepo.create(conn, &value).await {
         tracing::warn!("client policy audit failed: {e}")
@@ -110,10 +110,10 @@ async fn valid_profiles(
     ids: &[Uuid],
 ) -> Result<(), OidcError> {
     for id in ids {
-        if !ClientPolicyRepo
+        if ClientPolicyRepo
             .find_profile(conn, *id)
             .await?
-            .is_some_and(|p| p.realm_id == realm)
+            .is_none_or(|p| p.realm_id != realm)
         {
             return Err(OidcError::InvalidInput(format!(
                 "profile {id} does not exist in this realm"
@@ -155,7 +155,7 @@ pub async fn create_profile(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let v = ClientPolicyProfile {
         id: generate_uuid_v7(),
         realm_id: realm,
@@ -211,7 +211,7 @@ pub async fn update_profile(
         description: req.description.filter(|v| !v.trim().is_empty()),
         executors: req.executors,
         created_at: old.created_at,
-        updated_at: Utc::now(),
+        updated_at: Timestamp::now(),
     };
     if let Err(e) = v.validate() {
         return oidc_error(e);
@@ -285,7 +285,7 @@ pub async fn create_policy(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let v = ClientPolicy {
         id: generate_uuid_v7(),
         realm_id: realm,
@@ -350,7 +350,7 @@ pub async fn update_policy(
         conditions: req.conditions,
         profile_ids: req.profile_ids,
         created_at: old.created_at,
-        updated_at: Utc::now(),
+        updated_at: Timestamp::now(),
     };
     if let Err(e) = v.validate() {
         return oidc_error(e);

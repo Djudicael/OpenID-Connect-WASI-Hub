@@ -40,9 +40,9 @@ impl SocialLoginStateRepo {
                 &entity.nonce,
                 &entity.code_challenge,
                 &mapper::to_json_value_vec(&entity.requested_scopes),
-                &entity.expires_at,
+                &mapper::ts(entity.expires_at),
                 &entity.used,
-                &entity.created_at,
+                &mapper::ts(entity.created_at),
             ],
         )
         .await

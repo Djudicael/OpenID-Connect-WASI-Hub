@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use oidc_core::OidcError;
 use oidc_core::models::ApiKey;
 use oidc_repository::Connection;
@@ -45,7 +45,8 @@ impl ApiKeyService {
 
         let hashed_secret = hashing::hash_secret(&raw_key)?;
 
-        let expires_at = expires_in_days.map(|days| Utc::now() + Duration::days(days as i64));
+        let expires_at = expires_in_days
+            .map(|days| Timestamp::now() + SignedDuration::from_hours((days as i64) * 24));
 
         let api_key = ApiKey {
             id: Uuid::new_v4(),
@@ -58,7 +59,7 @@ impl ApiKeyService {
             request_count: 0,
             expires_at,
             last_used_at: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             created_by,
             rotated_at: None,
         };
@@ -88,7 +89,7 @@ impl ApiKeyService {
 
         // Check rotation grace period
         if let Some(rotated_at) = api_key.rotated_at
-            && Utc::now() > rotated_at + Duration::hours(ROTATION_GRACE_HOURS)
+            && Timestamp::now() > rotated_at + SignedDuration::from_hours(ROTATION_GRACE_HOURS)
         {
             return Err(OidcError::AuthenticationFailed(
                 "key rotation expired".into(),

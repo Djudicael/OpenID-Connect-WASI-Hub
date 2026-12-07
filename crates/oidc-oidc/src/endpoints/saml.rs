@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::http::{HeaderMap, StatusCode, header::LOCATION};
 use axum::response::{Html, IntoResponse, Response};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use oidc_core::models::{
     IdentityProvider as BrokerProvider, SamlPendingRequest, SamlRealmKey, SamlServiceProvider,
     Session, User,
@@ -13,7 +13,6 @@ use oidc_repository::repositories::{
     client_repo::ClientRepo, identity_provider_repo::IdentityProviderRepo, realm_repo::RealmRepo,
     saml_repo::SamlRepo, session_repo::SessionRepo, user_repo::UserRepo,
 };
-use rand::{RngCore, rngs::OsRng};
 use rsa::pkcs8::EncodePrivateKey as _;
 use saml::{
     Attribute, AuthnContextClassRef, Binding, C14nAlgorithm, ConsumeAuthnRequest,
@@ -53,9 +52,16 @@ fn html_escape(value: &str) -> String {
 
 fn random_token() -> String {
     use base64::Engine as _;
-    let mut bytes = [0_u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    let bytes: [u8; 32] = rand::random();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn tracker_sealing_key(state: &OidcState) -> Result<[u8; 32], oidc_core::OidcError> {
+    let master = state.decode_encryption_key()?;
+    Ok(oidc_core::utils::derive_subkey(
+        &master,
+        oidc_core::utils::PURPOSE_SAML_TRACKER,
+    ))
 }
 
 fn token_hash(token: &str) -> String {
@@ -78,7 +84,7 @@ async fn authenticated_user(
     let Some(session) = SessionRepo.find_by_id(&mut conn, id).await? else {
         return Ok(None);
     };
-    if session.realm_id != realm_id || session.revoked || session.expires_at <= Utc::now() {
+    if session.realm_id != realm_id || session.revoked || session.expires_at <= Timestamp::now() {
         return Ok(None);
     }
     let Some(user_id) = session.user_id else {
@@ -99,7 +105,7 @@ async fn realm_key(
     let stored = match SamlRepo.get_key(&mut conn, realm_id).await? {
         Some(v) => v,
         None => {
-            let rsa = rsa::RsaPrivateKey::new(&mut OsRng, 2048).map_err(|e| {
+            let rsa = rsa::PrivateKey::new(&mut rand::rng(), 2048).map_err(|e| {
                 oidc_core::OidcError::Internal(format!("SAML key generation failed: {e}"))
             })?;
             let pem = rsa
@@ -124,8 +130,8 @@ async fn realm_key(
                 realm_id,
                 private_key_encrypted: state.encrypt_sensitive_value(pem.as_bytes())?,
                 certificate_pem: certificate.pem(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
             };
             SamlRepo.create_key(&mut conn, &row).await?;
             SamlRepo
@@ -140,9 +146,10 @@ async fn realm_key(
     let cert = saml::X509Certificate::from_pem(stored.certificate_pem.as_bytes()).map_err(|e| {
         oidc_core::OidcError::Internal(format!("invalid SAML realm certificate: {e}"))
     })?;
-    Ok(KeyPair::from_pkcs8_pem(&private)
+    KeyPair::from_pkcs8_pem(&private)
         .map_err(|e| oidc_core::OidcError::Internal(format!("invalid SAML realm key: {e}")))?
-        .with_certificate(cert))
+        .with_certificate(cert)
+        .map_err(|e| oidc_core::OidcError::Internal(format!("invalid SAML realm certificate: {e}")))
 }
 
 async fn idp_for(
@@ -189,7 +196,9 @@ async fn idp_for(
             responses: true,
         },
         default_session_duration: Duration::from_secs(3600),
+        max_authn_request_age: IdentityProviderConfig::DEFAULT_MAX_AUTHN_REQUEST_AGE,
         default_peer_crypto_policy: PeerCryptoPolicy::strong_defaults(),
+        verifier: None,
         outbound_signature_algorithm: SignatureAlgorithm::RsaSha256,
         outbound_digest_algorithm: DigestAlgorithm::Sha256,
         outbound_c14n: C14nAlgorithm::ExclusiveCanonical,
@@ -222,8 +231,8 @@ pub async fn idp_metadata(state: OidcState, realm_name: String) -> Response {
         sign_assertions: true,
         encrypt_assertions: false,
         attribute_mapping: serde_json::json!({}),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         deleted_at: None,
     };
     match idp_for(&state, &realm_name, realm.id, &template)
@@ -337,6 +346,7 @@ pub async fn idp_sso(
         let parsed = idp.consume_authn_request(ConsumeAuthnRequest {
             sp: &descriptor,
             peer_crypto_policy: None,
+            max_authn_request_age: None,
             saml_request: &decoded.xml,
             binding,
             relay_state: relay_state.as_deref().or(decoded.relay_state.as_deref()),
@@ -362,7 +372,7 @@ pub async fn idp_sso(
     };
     let Some((user, session)) = user_session else {
         let token = random_token();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let pending = SamlPendingRequest {
             id: uuid::Uuid::now_v7(),
             token_hash: token_hash(&token),
@@ -382,7 +392,7 @@ pub async fn idp_sso(
             relay_state: relay_state.or(decoded.relay_state),
             tracker: None,
             return_to: None,
-            expires_at: now + chrono::Duration::minutes(FLOW_TTL_MINUTES),
+            expires_at: now + jiff::SignedDuration::from_mins(FLOW_TTL_MINUTES),
             used: false,
             created_at: now,
         };
@@ -400,7 +410,7 @@ pub async fn idp_sso(
         return (StatusCode::SEE_OTHER, [(LOCATION, login)]).into_response();
     };
     let request_replay_id = format!("request:{}", parsed.id);
-    let replay_expiry = Utc::now() + chrono::Duration::minutes(FLOW_TTL_MINUTES);
+    let replay_expiry = Timestamp::now() + jiff::SignedDuration::from_mins(FLOW_TTL_MINUTES);
     match SamlRepo
         .record_assertion(&mut conn, realm.id, &request_replay_id, replay_expiry)
         .await
@@ -469,9 +479,9 @@ pub async fn idp_sso(
         in_response_to: &parsed,
         name_id: NameId::persistent_for_sp(user.id.to_string(), &sp.entity_id),
         attributes,
-        authn_instant: SystemTime::from(session.created_at),
+        authn_instant: system_time_from_timestamp(session.created_at),
         session_index: session.sid,
-        session_not_on_or_after: Some(SystemTime::from(session.expires_at)),
+        session_not_on_or_after: Some(system_time_from_timestamp(session.expires_at)),
         authn_context_class_ref: AuthnContextClassRef::PasswordProtectedTransport,
         force_encrypt_assertion: Some(sp.encrypt_assertions),
         now: SystemTime::now(),
@@ -513,8 +523,12 @@ fn render_sso_dispatch(dispatch: saml::SsoResponseDispatch) -> Response {
     }
 }
 
-pub fn datetime_from_system(value: SystemTime) -> DateTime<Utc> {
-    value.into()
+pub fn datetime_from_system(value: SystemTime) -> Timestamp {
+    Timestamp::try_from(value).unwrap_or_else(|_| Timestamp::now())
+}
+
+fn system_time_from_timestamp(value: Timestamp) -> SystemTime {
+    SystemTime::try_from(value).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 async fn broker_sp(
@@ -561,6 +575,7 @@ async fn broker_sp(
             responses: true,
         },
         default_peer_crypto_policy: PeerCryptoPolicy::strong_defaults(),
+        verifier: None,
         outbound_signature_algorithm: SignatureAlgorithm::RsaSha256,
         outbound_digest_algorithm: DigestAlgorithm::Sha256,
     })
@@ -692,7 +707,15 @@ pub async fn broker_start(
             );
         }
     };
-    let now = Utc::now();
+    let tracker_key = match tracker_sealing_key(&state) {
+        Ok(v) => v,
+        Err(e) => return saml_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let sealed_tracker = match start.tracker.to_payload().seal(&tracker_key) {
+        Ok(v) => v,
+        Err(e) => return saml_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let now = Timestamp::now();
     let pending = SamlPendingRequest {
         id: uuid::Uuid::now_v7(),
         token_hash: token_hash(&token),
@@ -703,9 +726,9 @@ pub async fn broker_start(
         wire_payload: None,
         binding: Some("post".into()),
         relay_state: Some(token),
-        tracker: serde_json::to_value(&start.tracker).ok(),
+        tracker: Some(serde_json::Value::String(sealed_tracker)),
         return_to: Some(absolute.to_string()),
-        expires_at: now + chrono::Duration::minutes(FLOW_TTL_MINUTES),
+        expires_at: now + jiff::SignedDuration::from_mins(FLOW_TTL_MINUTES),
         used: false,
         created_at: now,
     };
@@ -742,7 +765,7 @@ fn render_dispatch(dispatch: Dispatch) -> Response {
 
 fn attribute_value(identity: &saml::Identity, name: &str) -> Option<String> {
     identity
-        .attributes
+        .attributes()
         .iter()
         .find(|a| a.name == name || a.friendly_name.as_deref() == Some(name))
         .and_then(|a| a.values.first())
@@ -776,14 +799,27 @@ pub async fn broker_acs(
             );
         }
     };
-    let tracker: LoginTracker = match pending
-        .tracker
-        .clone()
-        .and_then(|v| serde_json::from_value(v).ok())
-    {
-        Some(v) => v,
-        None => return saml_error(StatusCode::BAD_REQUEST, "Invalid SAML request state"),
+    let tracker_key = match tracker_sealing_key(&state) {
+        Ok(v) => v,
+        Err(e) => return saml_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    let tracker: LoginTracker =
+        match pending
+            .tracker
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .and_then(|blob| {
+                LoginTracker::open(
+                    blob,
+                    &tracker_key,
+                    SystemTime::now(),
+                    Duration::from_secs((FLOW_TTL_MINUTES as u64) * 60),
+                )
+                .ok()
+            }) {
+            Some(v) => v,
+            None => return saml_error(StatusCode::BAD_REQUEST, "Invalid SAML request state"),
+        };
     let decoded = match decode_wire(
         saml_response.as_bytes(),
         Binding::HttpPost,
@@ -823,9 +859,9 @@ pub async fn broker_acs(
             );
         }
     };
-    let expiry = datetime_from_system(identity.not_on_or_after);
+    let expiry = datetime_from_system(identity.not_on_or_after());
     match SamlRepo
-        .record_assertion(&mut conn, realm.id, &identity.assertion_id, expiry)
+        .record_assertion(&mut conn, realm.id, identity.assertion_id(), expiry)
         .await
     {
         Ok(true) => {}
@@ -857,8 +893,8 @@ pub async fn broker_acs(
         .and_then(|v| v.as_str())
         .unwrap_or("lastName");
     let email = attribute_value(&identity, email_name).or_else(|| {
-        if identity.name_id.value.contains('@') {
-            Some(identity.name_id.value.clone())
+        if identity.name_id().value.contains('@') {
+            Some(identity.name_id().value.clone())
         } else {
             None
         }
@@ -869,7 +905,7 @@ pub async fn broker_acs(
     let (mut user, _) = match super::social_login::find_or_create_local_user(
         &mut conn,
         &provider,
-        &identity.name_id.value,
+        &identity.name_id().value,
         email.as_deref(),
         display,
         realm.id,
@@ -903,8 +939,8 @@ pub async fn broker_acs(
         Ok(Some(v)) => v,
         _ => return saml_error(StatusCode::BAD_REQUEST, "Unknown local client"),
     };
-    let now = Utc::now();
-    let upstream_session_index = identity.session_index.clone();
+    let now = Timestamp::now();
+    let upstream_session_index = identity.session_index().map(str::to_owned);
     let session = Session {
         id: uuid::Uuid::now_v7(),
         sid: upstream_session_index
@@ -919,7 +955,7 @@ pub async fn broker_acs(
         id_token_jti: None,
         scope: vec![],
         revoked: false,
-        expires_at: now + chrono::Duration::hours(8),
+        expires_at: now + jiff::SignedDuration::from_hours(8),
         refresh_expires_at: None,
         offline_session: false,
         offline_max_expires_at: None,
@@ -933,8 +969,9 @@ pub async fn broker_acs(
         authorization_details: None,
         resource: vec![],
         acr: identity
-            .authn_context_class_ref
-            .unwrap_or_else(|| "urn:oasis:names:tc:SAML:2.0:ac:classes:unspecified".into()),
+            .authn_context_class_ref()
+            .unwrap_or("urn:oasis:names:tc:SAML:2.0:ac:classes:unspecified")
+            .to_string(),
         amr: vec!["federated".into(), "saml".into()],
     };
     if let Err(e) = SessionRepo.create(&mut conn, &session).await {
@@ -1017,10 +1054,10 @@ pub async fn idp_logout(
         );
     };
     for sid in &parsed.session_index {
-        if let Ok(Some(session)) = SessionRepo.find_by_sid(&mut conn, sid).await {
-            if session.realm_id == realm.id {
-                let _ = SessionRepo.revoke(&mut conn, session.id).await;
-            }
+        if let Ok(Some(session)) = SessionRepo.find_by_sid(&mut conn, sid).await
+            && session.realm_id == realm.id
+        {
+            let _ = SessionRepo.revoke(&mut conn, session.id).await;
         }
     }
     let dispatch = match idp.build_logout_response(
@@ -1087,10 +1124,10 @@ pub async fn broker_logout(
     };
     for upstream in &parsed.session_index {
         let sid = format!("saml:{}:{upstream}", provider.id);
-        if let Ok(Some(session)) = SessionRepo.find_by_sid(&mut conn, &sid).await {
-            if session.realm_id == realm.id {
-                let _ = SessionRepo.revoke(&mut conn, session.id).await;
-            }
+        if let Ok(Some(session)) = SessionRepo.find_by_sid(&mut conn, &sid).await
+            && session.realm_id == realm.id
+        {
+            let _ = SessionRepo.revoke(&mut conn, session.id).await;
         }
     }
     let dispatch = match sp.build_logout_response(
@@ -1116,7 +1153,7 @@ mod tests {
     use super::*;
 
     fn key() -> KeyPair {
-        let rsa = rsa::RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+        let rsa = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
         let pem = rsa
             .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
             .unwrap()
@@ -1129,6 +1166,7 @@ mod tests {
         KeyPair::from_pkcs8_pem(pem.as_bytes())
             .unwrap()
             .with_certificate(saml::X509Certificate::from_pem(cert.pem().as_bytes()).unwrap())
+            .unwrap()
     }
 
     #[test]
@@ -1163,6 +1201,7 @@ mod tests {
                 responses: true,
             },
             default_peer_crypto_policy: PeerCryptoPolicy::strong_defaults(),
+            verifier: None,
             outbound_signature_algorithm: SignatureAlgorithm::RsaSha256,
             outbound_digest_algorithm: DigestAlgorithm::Sha256,
         })
@@ -1194,7 +1233,9 @@ mod tests {
                 responses: true,
             },
             default_session_duration: Duration::from_secs(3600),
+            max_authn_request_age: IdentityProviderConfig::DEFAULT_MAX_AUTHN_REQUEST_AGE,
             default_peer_crypto_policy: PeerCryptoPolicy::strong_defaults(),
+            verifier: None,
             outbound_signature_algorithm: SignatureAlgorithm::RsaSha256,
             outbound_digest_algorithm: DigestAlgorithm::Sha256,
             outbound_c14n: C14nAlgorithm::ExclusiveCanonical,
@@ -1236,6 +1277,7 @@ mod tests {
             .consume_authn_request(ConsumeAuthnRequest {
                 sp: &sp_descriptor,
                 peer_crypto_policy: None,
+                max_authn_request_age: None,
                 saml_request: &decoded.xml,
                 binding: Binding::HttpRedirect,
                 relay_state: decoded.relay_state.as_deref(),
@@ -1291,10 +1333,10 @@ mod tests {
                 holder_of_key_cert: None,
             })
             .unwrap();
-        assert_eq!(identity.name_id.value, "user-123");
+        assert_eq!(identity.name_id().value, "user-123");
         assert!(
             identity
-                .attributes
+                .attributes()
                 .iter()
                 .any(|a| a.values.iter().any(|v| v == "alice@example.test"))
         );

@@ -23,7 +23,7 @@ test.describe('Groups CRUD', () => {
 
     await page.locator('#create-group-name').fill(groupName);
     await page.locator('#create-group-desc').fill(groupDescription);
-    await page.locator('c-modal[title="Create Group"] >> text=Create').last().click();
+    await page.locator('c-modal[title="Create Group"] c-button:has-text("Create")').click();
 
     await expect(page.locator('[role="dialog"][aria-label="Create Group"]')).toBeHidden({ timeout: 10000 });
     await expect(page.locator(`tr:has-text("${groupName}")`)).toBeVisible({ timeout: 10000 });
@@ -39,7 +39,7 @@ test.describe('Groups CRUD', () => {
 
     const confirmDialog = page.locator('[role="dialog"][aria-label="Bulk Delete"]');
     await expect(confirmDialog).toBeVisible();
-    await page.locator('c-modal[title="Bulk Delete"] >> text=Confirm').last().click();
+    await page.locator('c-modal[title="Bulk Delete"] c-button:has-text("Confirm")').click();
 
     await expect(page.locator('text=1 group(s) deleted')).toBeVisible({ timeout: 10000 });
     await expect(page.locator('text=No groups match your search')).toBeVisible({ timeout: 10000 });

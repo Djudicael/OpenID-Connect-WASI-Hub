@@ -79,7 +79,7 @@ impl JwtBearerFlow {
 
         // ── Step 2: Validate required claims per RFC 7523 §3 ──
         let token_endpoint = format!("{}/oidc/token", state.issuer);
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
 
         // iss must match the authenticated client_id
         if claims.iss != client_id {
@@ -261,7 +261,7 @@ impl JwtBearerFlow {
                 .await?;
 
             let access_hash = sha2_256_hex(&access_token);
-            let now_time = chrono::Utc::now();
+            let now_time = jiff::Timestamp::now();
 
             // ── Step 6: Create session record ──
             let session = Session {
@@ -276,7 +276,7 @@ impl JwtBearerFlow {
                 id_token_jti: None,       // No ID token for JWT bearer grant
                 scope: effective_scopes.clone(),
                 revoked: false,
-                expires_at: now_time + chrono::Duration::minutes(15),
+                expires_at: now_time + jiff::SignedDuration::from_mins(15),
                 refresh_expires_at: None,
                 offline_session: false,
                 offline_max_expires_at: None,

@@ -6,7 +6,7 @@ function toBase64Url(value) {
     .toString('base64')
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
-    .replace(/=+$/g, '');
+    .replace(/=+$/, '');
 }
 
 function makeJwt(claims) {
@@ -24,6 +24,8 @@ async function getFocusState(page) {
     };
 
     const active = getDeepActiveElement(document);
+    const host = active?.getRootNode?.()?.host || null;
+    const rawText = (active?.textContent || '').trim() || (host?.textContent || '');
     const routeElement = document.querySelector('router-outlet')?.firstElementChild || null;
     const pageFocusTarget = routeElement?.shadowRoot
       ?.querySelector('c-page-layout')
@@ -32,7 +34,7 @@ async function getFocusState(page) {
 
     return {
       tagName: active?.tagName || null,
-      text: (active?.textContent || '').replace(/\s+/g, ' ').trim(),
+      text: rawText.replace(/\s+/g, ' ').trim(),
       ariaLabel: active?.getAttribute?.('aria-label') || null,
       isPageFocusTarget: active === pageFocusTarget,
     };
@@ -40,7 +42,7 @@ async function getFocusState(page) {
 }
 
 test.describe('Admin authz and accessibility', () => {
-  test('redirects non-admin sessions away from protected routes and clears stored tokens', async ({ page }) => {
+  test('redirects non-admin sessions away from admin routes to the account portal', async ({ page }) => {
     const futureEpochSeconds = Math.floor(Date.now() / 1000) + 60 * 60;
     const fakeTokens = {
       access_token: makeJwt({
@@ -62,9 +64,7 @@ test.describe('Admin authz and accessibility', () => {
 
     await page.goto('/users');
 
-    await expect(page).toHaveURL(/\/login$/, { timeout: 10000 });
-    await page.waitForFunction(() => sessionStorage.getItem('oidc_tokens') === null);
-    await expect(page.locator('#email')).toBeVisible();
+    await expect(page).toHaveURL(/\/account$/, { timeout: 10000 });
   });
 
   test('moves focus into routed page content and restores trigger focus after modal close', async ({ page }) => {

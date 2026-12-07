@@ -41,7 +41,7 @@ curl https://wasmtime.dev/install.sh -sSf | bash
 
 # Rust (if not already installed)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-rustup target add wasm32-wasip2
+rustup target add wasm32-wasip3
 ```
 
 ---
@@ -397,7 +397,7 @@ wsl --shutdown
 2. **Migrations** — Same as `oidc-dev`.
 3. **Seed data** — Same as `oidc-dev`, including `DEFAULT_EMAIL` / `DEFAULT_PASSWORD` for the admin user and proxy-origin redirect URIs for the `admin-ui` client.
 4. **Frontend build** — Runs `npm install` + `node buildJs.js` in `front/admin/` so the generated `dist/` assets exist for compile-time embedding.
-5. **WASM builds** — Runs separate `cargo build` commands for `oidc-admin-wasi` and `openid-connect-wasi` targeting `wasm32-wasip2 --release`.
+5. **WASM builds** — Runs separate `cargo build` commands for `oidc-admin-wasi` and `openid-connect-wasi` targeting `wasm32-wasip3 --release`.
 6. **Serve + proxy** — Starts two `wasmtime serve` processes: one for the frontend WASI and one for the backend WASI, then starts a small Node proxy that routes browser traffic between them.
 7. **Runtime metadata** — Writes a temp runtime-state file containing the proxy URL plus `DEFAULT_EMAIL` / `DEFAULT_PASSWORD`, which the `e2e` command reuses to launch Playwright against the correct running WASM stack.
 
@@ -450,11 +450,11 @@ node buildJs.js
 
 ### WASM build fails
 ```bash
-# Ensure the wasm32-wasip2 target is installed
-rustup target add wasm32-wasip2
+# Ensure the wasm32-wasip3 target is installed
+rustup target add wasm32-wasip3
 
 # Try building manually
-cargo build -p openid-connect-wasi --target wasm32-wasip2 --release
+cargo build -p openid-connect-wasi --target wasm32-wasip3 --release
 ```
 
 ---

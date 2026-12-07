@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::OidcError;
 use oidc_core::models::{
     OrganizationInvitationStatus, OrganizationMembership, OrganizationMembershipKind, User,
@@ -70,7 +70,7 @@ pub async fn accept_organization_invitation(
             .await?
             .ok_or(OidcError::InvalidRequest)?;
         if invitation.status != OrganizationInvitationStatus::Pending
-            || invitation.expires_at <= Utc::now()
+            || invitation.expires_at <= Timestamp::now()
         {
             return Err(OidcError::InvalidRequest);
         }
@@ -139,7 +139,7 @@ pub async fn accept_organization_invitation(
                             .into(),
                     ));
                 }
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let user = User {
                     id: generate_uuid_v7(),
                     realm_id: organization.realm_id,
@@ -187,7 +187,7 @@ pub async fn accept_organization_invitation(
                     } else {
                         OrganizationMembershipKind::Unmanaged
                     },
-                    joined_at: Utc::now(),
+                    joined_at: Timestamp::now(),
                 },
             )
             .await?;

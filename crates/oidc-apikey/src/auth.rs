@@ -269,7 +269,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::{HeaderValue, Request};
     use axum::response::IntoResponse;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use uuid::Uuid;
 
     fn sample_api_key(scopes: Vec<&str>) -> ApiKey {
@@ -284,7 +284,7 @@ mod tests {
             request_count: 0,
             expires_at: None,
             last_used_at: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             created_by: None,
             rotated_at: None,
         }

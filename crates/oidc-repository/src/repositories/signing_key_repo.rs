@@ -91,9 +91,9 @@ impl SigningKeyRepo {
                 &entity.public_key_pem,
                 &entity.private_key_pem_encrypted,
                 &entity.active,
-                &entity.created_at,
-                &entity.expires_at,
-                &entity.retired_at,
+                &mapper::ts(entity.created_at),
+                &mapper::ts(entity.expires_at),
+                &mapper::ts(entity.retired_at),
             ],
         )
         .await
@@ -126,8 +126,8 @@ impl SigningKeyRepo {
                 &entity.public_key_pem,
                 &entity.private_key_pem_encrypted,
                 &entity.active,
-                &entity.expires_at,
-                &entity.retired_at,
+                &mapper::ts(entity.expires_at),
+                &mapper::ts(entity.retired_at),
                 &entity.id,
             ],
         )
@@ -153,6 +153,7 @@ impl SigningKeyRepo {
         let algo_str: String = mapper::string(row, 3)?;
         let algorithm = match algo_str.as_str() {
             "RS256" => Algorithm::Rs256,
+            "ML-DSA-65" => Algorithm::MlDsa65,
             _ => Algorithm::EdDSA,
         };
         Ok(SigningKey {

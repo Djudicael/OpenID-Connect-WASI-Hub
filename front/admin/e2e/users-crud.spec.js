@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { login } from './helpers.js';
+import { DEFAULT_EMAIL, login } from './helpers.js';
 
 test.describe('Users CRUD', () => {
   test.beforeEach(async ({ page }) => {
@@ -14,7 +14,7 @@ test.describe('Users CRUD', () => {
     await expect(page).toHaveURL('/users');
 
     // Page heading should contain "Users"
-    await expect(page.locator('text=Users')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
   });
 
   test('can list users with default admin', async ({ page }) => {
@@ -23,37 +23,31 @@ test.describe('Users CRUD', () => {
     // Wait for the table to load
     await expect(page.locator('c-table')).toBeVisible({ timeout: 10000 });
 
-    // Should have at least admin@localhost
-    await expect(page.locator('text=admin@localhost')).toBeVisible({ timeout: 5000 });
+    // Should have at least the default admin user
+    await expect(page.locator(`text=${DEFAULT_EMAIL}`).first()).toBeVisible({ timeout: 5000 });
   });
 
   test('can create a user', async ({ page }) => {
     await page.goto('/users');
+    await expect(page.locator('c-table')).toBeVisible({ timeout: 10000 });
 
     // Click the "+ Add User" button in the page actions slot
-    await page.locator('text=Add User').click();
+    await page.locator('c-button:has-text("Add User")').first().click();
 
     // The modal should open — wait for the "Create User" title
-    await expect(page.locator('text=Create User')).toBeVisible({ timeout: 5000 });
-
-    // Fill in the required fields — inputs use class="field-input" inside shadow DOM
-    // Realm ID is required
-    const realmIdInput = page.locator('.field-input[placeholder="Enter realm UUID"]');
-    await realmIdInput.fill('00000000-0000-0000-0000-000000000000');
+    await expect(page.locator('[role="dialog"][aria-label="Create User"]')).toBeVisible({ timeout: 5000 });
 
     // Email is required
-    const emailInput = page.locator('.field-input[placeholder="user@example.com"]');
-    await emailInput.fill('e2e-test@example.com');
+    await page.locator('#create-email').fill('e2e-test@example.com');
 
     // Password is required
-    const passwordInput = page.locator('.field-input[placeholder="Password"]');
-    await passwordInput.fill('TestPass123!');
+    await page.locator('#create-password').fill('TestPass123!');
 
     // Submit the form by clicking the "Create" button in the modal footer
-    await page.locator('c-modal >> text=Create').last().click();
+    await page.locator('c-modal[title="Create User"] c-button:has-text("Create")').click();
 
     // The modal should close and the new user should appear in the list
-    await expect(page.locator('text=e2e-test@example.com')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('tr:has-text("e2e-test@example.com")')).toBeVisible({ timeout: 10000 });
 
     // A success toast should appear
     await expect(page.locator('text=User created successfully')).toBeVisible({ timeout: 5000 });
@@ -76,7 +70,7 @@ test.describe('Users CRUD', () => {
     await page.waitForTimeout(500);
 
     // The admin user should still be visible
-    await expect(page.locator('text=admin@localhost')).toBeVisible({ timeout: 5000 });
+    await expect(page.locator(`text=${DEFAULT_EMAIL}`).first()).toBeVisible({ timeout: 5000 });
   });
 
   test('can view user details', async ({ page }) => {
@@ -85,7 +79,7 @@ test.describe('Users CRUD', () => {
     // Wait for the table to load
     await expect(page.locator('c-table')).toBeVisible({ timeout: 10000 });
 
-    // Click the "View" button on the admin@localhost row
+    // Click the "View" button on the default admin row
     await page.locator('c-button:has-text("View")').first().click();
 
     // Should navigate to the user detail page
@@ -99,23 +93,16 @@ test.describe('Users CRUD', () => {
     await expect(page.locator('c-table')).toBeVisible({ timeout: 10000 });
 
     // Find the "e2e-test@example.com" row and click its "Delete" button
-    const e2eUserRow = page.locator('text=e2e-test@example.com').first();
+    const e2eUserRow = page.locator('tr:has-text("e2e-test@example.com")');
     if (await e2eUserRow.isVisible({ timeout: 3000 }).catch(() => false)) {
-      // Accept the confirm() dialog
-      page.on('dialog', async (dialog) => {
-        await dialog.accept();
-      });
+      await e2eUserRow.locator('c-button:has-text("Delete")').click();
 
-      // Click the Delete button — need to find it near the e2e user row
-      const deleteBtns = page.locator('c-button:has-text("Delete")');
-      const count = await deleteBtns.count();
+      const confirmDialog = page.locator('[role="dialog"][aria-label="Delete User"]');
+      await expect(confirmDialog).toBeVisible({ timeout: 5000 });
+      await page.locator('c-modal[title="Delete User"] c-button:has-text("Confirm")').click();
 
-      if (count > 0) {
-        await deleteBtns.last().click();
-
-        // A success toast should appear
-        await expect(page.locator('text=User deleted')).toBeVisible({ timeout: 10000 });
-      }
+      // A success toast should appear
+      await expect(page.locator('text=User deleted')).toBeVisible({ timeout: 10000 });
     }
   });
 });

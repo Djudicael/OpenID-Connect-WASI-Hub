@@ -75,7 +75,7 @@ impl ClientCredentialsFlow {
                 .await?;
 
             let access_hash = sha2_256_hex(&access_token);
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
 
             // Create a session record so the token can be introspected and revoked.
             // Client credentials have no end-user, so user_id is NULL.
@@ -91,7 +91,7 @@ impl ClientCredentialsFlow {
                 id_token_jti: None,
                 scope: scopes.clone(),
                 revoked: false,
-                expires_at: now + chrono::Duration::minutes(15),
+                expires_at: now + jiff::SignedDuration::from_mins(15),
                 refresh_expires_at: None,
                 offline_session: false,
                 offline_max_expires_at: None,

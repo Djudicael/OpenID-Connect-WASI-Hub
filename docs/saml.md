@@ -35,6 +35,8 @@ The metadata advertises Redirect and POST sign-in, signed single logout, support
 
 The hub checks the issuer, destination, registered assertion consumer URL, requested binding, signature algorithm, timestamps, audience, and request correlation before issuing or accepting an assertion. A SAML request state is valid for ten minutes and can be used once.
 
+XML signatures enforce SHA-256+ digests (`DigestAlgorithm::Sha256`) and encrypted assertions use `AES-256-GCM` with `RSA-OAEP`. Because SAML 2.0 XML-DSig/XML-Enc standards do not yet define interoperable post-quantum algorithms, terminate inbound HTTPS with `X25519MLKEM768` TLS 1.3 at the reverse proxy ([proxy cookbook](../deploy/proxy-cookbook.md#post-quantum-tls-13-x25519mlkem768-termination)) to protect SAML bindings against harvest-now/decrypt-later interception.
+
 ## Connect an external SAML identity provider
 
 1. Open **Identity Providers**.

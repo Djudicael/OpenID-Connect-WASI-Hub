@@ -1,12 +1,12 @@
 # OpenID Connect WASI Hub
 
-A multi-tenant OpenID Connect / OAuth2 identity provider built in Rust with first-class **WASI Preview 2** support and an explicit focus on production hardening.
+A multi-tenant OpenID Connect / OAuth2 identity provider built in Rust on the stable **WASI 0.3 (`wasm32-wasip3`)** target with asynchronous HTTP, PostgreSQL, and post-quantum cryptography.
 
 ## Features
 
 - **OIDC Core** — Authorization Code + PKCE, Client Credentials, Refresh Token, ID Tokens (RS256 / EdDSA)
 - **Multi-Tenancy** — Per-realm users, clients, sessions, scopes, and branded login pages
-- **WASI Preview 2** — Runs as a WASM component via `wasmtime serve` with no filesystem access
+- **WASI 0.3 async** — Runs as a WASM component via `wasmtime serve` with no filesystem access
 - **Admin Console** — Native Web Components management UI (no React/Vue/Angular), primarily tested behind a same-origin proxy deployment
 - **User Account Console** — Self-service profile, password, session, approved application, linked identity, and MFA management. See the [account guide](docs/user-account-console.md).
 - **Authentication Flows** — Ordered required actions, realm-wide profile and security checks, versioned terms acceptance, and policy-driven MFA step-up. See the [authentication flow guide](docs/authentication-flows.md).
@@ -54,6 +54,10 @@ correlation headers or telemetry fields. The deployment proxy must strip or
 validate untrusted correlation headers before relying on them for security
 investigation.
 
+Opt-in, request-local handler timing for a trusted gateway is documented in
+[observability export](docs/observability-export.md). It requires no process-wide
+guest counters, telemetry tables or background tasks in WASI.
+
 ## Quick Start
 
 ### `.env` setup for dev / E2E
@@ -74,14 +78,15 @@ cp .env.template .env
 
 ### Prerequisites
 
-- Rust 1.96 with `wasm32-wasip2` target
+- Rust 1.100+ (pinned to `1.100.1`) with `wasm32-wasip3` target
+- WASI SDK 34 (C sysroot for `aws-lc-sys` post-quantum TLS on `wasm32-wasip3`, with `CC_wasm32_wasip3` and `CFLAGS_wasm32_wasip3`)
 - Podman (for PostgreSQL container)
-- wasmtime ≥ 48.0.1 (for WASI 0.3 support used by `wasi-pg-client`)
+- Wasmtime 48.0.1 or a compatible P3 runtime (validated with `wasip3 0.11` / `wasi-0.3.2`)
 - Node.js 20+ (for frontend dev server)
 
 ```bash
 # Add WASM target
-rustup target add wasm32-wasip2
+rustup target add wasm32-wasip3
 
 # Install wasmtime
 curl https://wasmtime.dev/install.sh -sSf | bash
@@ -120,7 +125,7 @@ cargo run -p oidc-wasm-dev -- smoke
 cargo build --release -p openid-connect-wasi
 
 # WASM component
-cargo build --release -p openid-connect-wasi --target wasm32-wasip2
+cargo build --release -p openid-connect-wasi --target wasm32-wasip3
 ```
 
 ## Project Structure
@@ -128,10 +133,11 @@ cargo build --release -p openid-connect-wasi --target wasm32-wasip2
 | Path | Description |
 |------|-------------|
 | `crates/oidc-core/` | Pure domain logic. No I/O. No framework deps. |
-| `crates/oidc-repository/` | PostgreSQL via `pg_client` (WASM) or `tokio-postgres` (native). |
+| `crates/oidc-repository/` | PostgreSQL via `wasi-pg-client`: P3 sockets on WASM, Tokio transport on native. |
 | `crates/oidc-oidc/` | OIDC/OAuth2 endpoints (Axum). |
 | `crates/oidc-apikey/` | API key service + Axum extractor. |
-| `crates/openid-connect-wasi/` | Backend server binary. Dual entry: `#[wstd_axum::http_server]` for WASM, `#[tokio::main]` for native. |
+| `crates/openid-connect-wasi/` | Backend server. Asynchronous `wasip3` HTTP handler for WASM, `#[tokio::main]` for native. |
+| `crates/oidc-wasi-http/` | Shared P3 HTTP server/client adapters for Axum, including bounded response reads. |
 | `crates/oidc-admin-wasi/` | Frontend WASI server for the admin SPA. Serves embedded HTML/CSS/JS. |
 | `crates/oidc-dev/` | Native dev orchestrator (DB + backend + frontend + proxy). |
 | `crates/oidc-wasm-dev/` | WASM dev orchestrator (DB + frontend WASI + backend WASI + proxy). |
@@ -158,6 +164,7 @@ cargo build --release -p openid-connect-wasi --target wasm32-wasip2
 | `OIDC_SIGNING_KID` | `key-1` | Key ID for the global RSA signing key |
 | `OIDC_ED25519_KEY` | *(auto-generated)* | Ed25519 private key in PKCS#8 PEM format (global fallback; per-realm keys preferred in production) |
 | `OIDC_ED25519_KID` | `ed-key-1` | Key ID for the global Ed25519 signing key |
+| `OIDC_ACCESS_TOKEN_SIGNING_ALG` | `RS256` | Access-token signature: `RS256` or `EdDSA`; see [access-token signing](docs/access-token-signing.md) |
 | `OIDC_RESEND_API_KEY` | *(none)* | Resend API key; requires `OIDC_EMAIL_FROM` to enable delivery |
 | `OIDC_EMAIL_FROM` | *(none)* | Verified sender for reset, verification, and organization invitation email |
 | `OIDC_RESEND_ENDPOINT` | `https://api.resend.com/emails` | Resend-compatible email API URL |
@@ -273,16 +280,69 @@ Suggested production approach:
 
 ## Testing
 
+The workspace uses `wasi-pg-client 0.3.0` and `wasip3 0.11` (`wasi-0.3.2`) on
+Rust's stable `wasm32-wasip3` target. HTTP handlers, outbound HTTP, PostgreSQL
+sockets, and operation deadlines share the native WASI 0.3 async executor, and
+TLS uses `rustls` (`prefer-post-quantum` + `aws-lc-rs`, preferring
+`X25519MLKEM768` with `ring` banned). `wstd` and `wstd-axum` are not used.
+Run both production components with Wasmtime 48.0.1 or a runtime compatible with
+the same P3 ABI and with the capabilities shown below.
+
 ```bash
+# Lint the entire workspace, including integration test code
+cargo clippy --locked --workspace --all-targets -- -D warnings
+
 # Unit tests (native only, no DB needed)
-cargo test --workspace --exclude integration-tests
+cargo test --locked --workspace --exclude integration-tests
 
 # Integration tests (requires Podman for PostgreSQL container)
-cargo test -p integration-tests -- --test-threads=1
+cargo test --locked -p integration-tests -- --test-threads=1
 
 # WASM build check
-cargo build -p openid-connect-wasi --target wasm32-wasip2 --release
+cargo build --locked -p openid-connect-wasi --target wasm32-wasip3 --release
 ```
+
+CI runs formatting, native and WASI strict Clippy checks, unit tests, release
+`wasm32-wasip3` builds (with WASI SDK 34), post-quantum TLS checks, and P3 runtime probes against a PostgreSQL service.
+`Cargo.lock` is versioned and CI uses `--locked` to validate the same dependency
+versions as local development. CI limits test execution to four threads to bound
+CPU and memory use on shared runners.
+Integration tests require Podman and run separately. API-key rejection tests
+check altered secrets and identical error responses without asserting HTTP
+latency thresholds, which are unreliable on shared runners. These functional
+checks do not establish constant-time execution.
+
+To reproduce the P3 runtime checks locally, use the existing WASM development CLI:
+
+```bash
+cargo run --locked -p oidc-wasm-dev -- runtime-test
+```
+
+The command reuses the CLI's frontend/WASM builds, PostgreSQL container helper,
+development signing keys, and Wasmtime launcher. It checks database readiness,
+cancellation of an unresponsive database, live `X25519MLKEM768` post-quantum
+TLS 1.3 negotiation from the WASI guest, embedded admin assets, outbound HTTP
+streams, duplicate headers, error statuses, and the 16 MiB limit on collected
+WASI response bodies. It stops the test processes and any database it created
+without changing the normal development stack's runtime-state file.
+
+For CI or prebuilt artifacts, pass `--skip-build`. Set `OIDC_DATABASE_URL` to use
+an existing test PostgreSQL server instead of starting a container. Wasmtime and
+OpenSSL must be on `PATH`; Podman is needed only when starting a database. The
+command saves component logs under `target/wasi-runtime-*.log`. Browser E2E tests
+require a running development stack and remain separate from these protocol checks.
+
+Dependency policy and post-quantum posture can be checked with
+`cargo deny --locked check advisories bans licenses sources` (with zero tracked
+advisory exceptions in `deny.toml`). Upstream `passkey-auth 0.3.2` (with `pqc`
+/ ML-DSA), `saml 0.1.0-alpha.5`, and `rsa 0.10.0` resolve a single
+`crypto-bigint 0.7.12` (fixing
+[`RUSTSEC-2026-0387`](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+and [`RUSTSEC-2023-0071`](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
+without local patches), `jiff` replaces `chrono` workspace-wide (clearing
+`RUSTSEC-2026-0543`), and `ring` is banned in `deny.toml`.
+For release checks and PQC verification commands, follow
+[dependency security checks](docs/dependency-security.md).
 
 ### Browser E2E via the dev orchestrators
 
@@ -359,7 +419,7 @@ This is especially useful when running against a manually started proxy or any c
 
 ### WASM Runtime (`wasmtime serve`)
 
-When running as a WASI Preview 2 component, **every HTTP request may instantiate a fresh WASM component** (depending on `--max-instance-reuse-count`). If signing keys are randomly generated at startup, tokens issued by instance *N* will fail verification on instance *N+1* because the keys differ.
+When running as a WASI HTTP component, **every HTTP request may instantiate a fresh WASM component** (depending on `--max-instance-reuse-count`). If signing keys are randomly generated at startup, tokens issued by instance *N* will fail verification on instance *N+1* because the keys differ.
 
 This deployment mode is production-appropriate only when all instances share deterministic key/config material and when abuse controls such as rate limiting are enforced at the gateway/CDN or another shared upstream layer.
 
@@ -392,7 +452,7 @@ wasmtime serve \
   --env OIDC_SIGNING_KEY="$OIDC_SIGNING_KEY" \
   --env OIDC_ED25519_KEY="$OIDC_ED25519_KEY" \
   --env OIDC_ENCRYPTION_KEY="<64-hex-chars>" \
-  target/wasm32-wasip2/release/openid_connect_wasi.wasm
+  target/wasm32-wasip3/release/openid_connect_wasi.wasm
 ```
 
 ### Per-Realm Signing Keys (Recommended for Multi-Tenant)

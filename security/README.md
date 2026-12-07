@@ -240,7 +240,7 @@ cargo test -p integration-tests security_tests:: -- --test-threads=1
 cargo test -p openid-connect-wasi middleware::logging::tests
 cargo clippy -p oidc-oidc -p openid-connect-wasi -p integration-tests \
   --all-targets -- -D warnings
-cargo build -p openid-connect-wasi --target wasm32-wasip2 --release
+cargo build -p openid-connect-wasi --target wasm32-wasip3 --release
 ```
 
 Required behavior:

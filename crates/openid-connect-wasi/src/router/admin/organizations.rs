@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use jiff::Timestamp;
 use oidc_core::OidcError;
 use oidc_core::models::{
     Organization, OrganizationDomain, OrganizationDomainKind, OrganizationInvitation,
@@ -275,7 +275,7 @@ pub async fn create(
     {
         return forbidden();
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let organization = Organization {
         id: generate_uuid_v7(),
         realm_id: request.realm_id,
@@ -330,10 +330,10 @@ pub async fn update(
     if let Some(name) = request.name {
         organization.name = name.trim().to_string();
     }
-    if let Some(alias) = request.alias {
-        if alias.trim().to_ascii_lowercase() != organization.alias {
-            return invalid("organization alias is immutable");
-        }
+    if let Some(alias) = request.alias
+        && alias.trim().to_ascii_lowercase() != organization.alias
+    {
+        return invalid("organization alias is immutable");
     }
     if let Some(enabled) = request.enabled {
         organization.enabled = enabled;
@@ -348,7 +348,7 @@ pub async fn update(
         organization.redirect_url =
             (!redirect_url.trim().is_empty()).then(|| redirect_url.trim().to_string());
     }
-    organization.updated_at = Utc::now();
+    organization.updated_at = Timestamp::now();
     if let Err(error) = organization.validate() {
         return invalid(&error.to_string());
     }
@@ -563,7 +563,7 @@ pub async fn add_member(
         organization_id: id,
         user_id: request.user_id,
         kind: OrganizationMembershipKind::Unmanaged,
-        joined_at: Utc::now(),
+        joined_at: Timestamp::now(),
     };
     let mut conn = match connect(&state).await {
         Ok(conn) => conn,
@@ -755,7 +755,7 @@ pub async fn create_invitation(
         Ok(token) => token,
         Err(error) => return repository_error("generate organization invitation", error),
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     let invitation = OrganizationInvitation {
         id: generate_uuid_v7(),
         organization_id: id,
@@ -769,7 +769,7 @@ pub async fn create_invitation(
         } else {
             auth.subject.parse().ok()
         },
-        expires_at: now + chrono::Duration::hours(request.expires_in_hours),
+        expires_at: now + jiff::SignedDuration::from_hours(request.expires_in_hours),
         created_at: now,
         accepted_at: None,
     };

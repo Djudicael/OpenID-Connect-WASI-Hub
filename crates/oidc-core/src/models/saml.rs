@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -8,8 +8,8 @@ pub struct SamlRealmKey {
     #[serde(skip_serializing)]
     pub private_key_encrypted: String,
     pub certificate_pem: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -25,9 +25,9 @@ pub struct SamlServiceProvider {
     pub sign_assertions: bool,
     pub encrypt_assertions: bool,
     pub attribute_mapping: serde_json::Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub deleted_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -43,7 +43,7 @@ pub struct SamlPendingRequest {
     pub relay_state: Option<String>,
     pub tracker: Option<serde_json::Value>,
     pub return_to: Option<String>,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
     pub used: bool,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }

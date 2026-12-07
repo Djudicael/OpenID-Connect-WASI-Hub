@@ -15,7 +15,7 @@ pub struct PasswordResetToken {
     /// Whether the token has been used.
     pub used: bool,
     /// When the token expires.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: jiff::Timestamp,
     /// When the token was created.
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }

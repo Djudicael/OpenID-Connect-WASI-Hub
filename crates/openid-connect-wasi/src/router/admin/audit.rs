@@ -55,7 +55,7 @@ pub async fn stats_handler(
     }
     let realm_id = match scoped_realm(&auth, query.realm_id) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
     let mut conn = match connect(&state).await {
         Ok(c) => c,
@@ -129,7 +129,7 @@ pub async fn list_sessions(
     }
     let realm_id = match scoped_realm(&auth, query.realm_id) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
     let mut conn = match connect(&state).await {
         Ok(c) => c,
@@ -237,7 +237,7 @@ pub async fn list(
     }
     let realm_id = match scoped_realm(&auth, query.realm_id) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
     let mut conn = match connect(&state).await {
         Ok(c) => c,
@@ -268,11 +268,12 @@ pub async fn list(
             &mut conn,
             query.limit,
             query.offset,
-            event_type_filter,
-            actor_id_ref,
-            realm_id,
-            None,
-            None,
+            oidc_repository::repositories::audit_event_repo::AuditEventFilter {
+                event_type: event_type_filter,
+                actor_id: actor_id_ref,
+                realm_id,
+                ..Default::default()
+            },
         )
         .await
     {
@@ -291,7 +292,7 @@ pub async fn list(
         "target_type": e.target_type,
         "target_id": e.target_id.map(|id| id.to_string()),
         "details": e.details,
-        "created_at": e.created_at.to_rfc3339(),
+        "created_at": e.created_at.to_string(),
     })).collect();
     Json(json!({"items": rows, "total": total})).into_response()
 }
@@ -888,7 +889,7 @@ pub async fn list_roles(
     }
     let realm_id = match scoped_realm(&auth, query.realm_id) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
     let mut conn = match connect(&state).await {
         Ok(c) => c,
@@ -927,8 +928,8 @@ pub async fn list_roles(
                 "description": r.description,
                 "permissions": r.permissions,
                 "client_id": r.client_id.map(|id| id.to_string()),
-                "created_at": r.created_at.to_rfc3339(),
-                "updated_at": r.updated_at.to_rfc3339(),
+                "created_at": r.created_at.to_string(),
+                "updated_at": r.updated_at.to_string(),
             })
         })
         .collect();
@@ -970,7 +971,7 @@ pub async fn create_role(State(state): State<AppState>, auth: AdminAuth, body: S
             }
         }
     }
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let role = oidc_core::models::Role {
         id: generate_uuid_v7(),
         realm_id: req.realm_id,
@@ -1025,7 +1026,7 @@ pub async fn create_role(State(state): State<AppState>, auth: AdminAuth, body: S
                 details: json!({"name": role.name}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1068,8 +1069,8 @@ pub async fn get_role(
             "description": r.description,
             "permissions": r.permissions,
             "client_id": r.client_id.map(|id| id.to_string()),
-            "created_at": r.created_at.to_rfc3339(),
-            "updated_at": r.updated_at.to_rfc3339(),
+            "created_at": r.created_at.to_string(),
+            "updated_at": r.updated_at.to_string(),
         }))
         .into_response(),
         Ok(None) => not_found(),
@@ -1268,7 +1269,7 @@ pub async fn update_role(
                 details: json!({"name": role.name}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1320,7 +1321,7 @@ pub async fn delete_role(
                 details: json!({"name": role.name}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1356,7 +1357,7 @@ pub async fn list_groups(
     }
     let realm_id = match scoped_realm(&auth, query.realm_id) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
     let mut conn = match connect(&state).await {
         Ok(c) => c,
@@ -1394,8 +1395,8 @@ pub async fn list_groups(
                 "name": g.name,
                 "description": g.description,
                 "parent_id": g.parent_id.map(|p| p.to_string()),
-                "created_at": g.created_at.to_rfc3339(),
-                "updated_at": g.updated_at.to_rfc3339(),
+                "created_at": g.created_at.to_string(),
+                "updated_at": g.updated_at.to_string(),
             })
         })
         .collect();
@@ -1429,7 +1430,7 @@ pub async fn create_group(
         Ok(c) => c,
         Err(r) => return r,
     };
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let group = oidc_core::models::Group {
         id: generate_uuid_v7(),
         realm_id: req.realm_id,
@@ -1469,7 +1470,7 @@ pub async fn create_group(
                 details: json!({"name": group.name}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1509,8 +1510,8 @@ pub async fn get_group(
             "name": g.name,
             "description": g.description,
             "parent_id": g.parent_id.map(|p| p.to_string()),
-            "created_at": g.created_at.to_rfc3339(),
-            "updated_at": g.updated_at.to_rfc3339(),
+            "created_at": g.created_at.to_string(),
+            "updated_at": g.updated_at.to_string(),
         }))
         .into_response(),
         Ok(None) => not_found(),
@@ -1586,7 +1587,7 @@ pub async fn update_group(
                 details: json!({"name": group.name}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1637,7 +1638,7 @@ pub async fn delete_group(
                 details: json!({"name": group.name}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1740,7 +1741,7 @@ pub async fn assign_role_to_group(
                 details: json!({"role_id": req.role_id.to_string()}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1783,7 +1784,7 @@ pub async fn unassign_role_from_group(
                 details: json!({"role_id": role_id.to_string()}),
                 ip_address: None,
                 user_agent: None,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
             };
             if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
                 tracing::warn!("failed to write audit event: {e}");
@@ -1900,7 +1901,7 @@ pub async fn cleanup_expired(State(state): State<AppState>, auth: AdminAuth) -> 
         }),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
         tracing::warn!("failed to write audit event: {e}");
@@ -1985,7 +1986,7 @@ pub async fn reencrypt_legacy_secrets(State(state): State<AppState>, auth: Admin
 
     let key_rows = match conn
         .query(
-            "SELECT realm_id, rsa_private_pem, rsa_kid, rsa_public_n, rsa_public_e, ed25519_private_pem, ed25519_kid, ed25519_public_x, created_at, updated_at FROM realm_signing_keys",
+            "SELECT realm_id, rsa_private_pem, rsa_kid, rsa_public_n, rsa_public_e, ed25519_private_pem, ed25519_kid, ed25519_public_x, created_at, updated_at, ml_dsa_65_private_pem, ml_dsa_65_kid, ml_dsa_65_public_key FROM realm_signing_keys",
         )
         .await
     {
@@ -2053,7 +2054,7 @@ pub async fn reencrypt_legacy_secrets(State(state): State<AppState>, auth: Admin
                 continue;
             }
         };
-        let created_at = match row.get::<chrono::DateTime<chrono::Utc>>(8) {
+        let created_at = match oidc_repository::mapper::datetime(row, 8) {
             Ok(value) => value,
             Err(e) => {
                 tracing::warn!("skip unreadable realm key created_at for {realm_id}: {e}");
@@ -2061,11 +2062,32 @@ pub async fn reencrypt_legacy_secrets(State(state): State<AppState>, auth: Admin
             }
         };
 
+        let ml_dsa_65_private_pem = row.get::<Option<String>>(10).ok().flatten();
+        let ml_dsa_65_kid = row.get::<Option<String>>(11).ok().flatten();
+        let ml_dsa_65_public_key = row.get::<Option<String>>(12).ok().flatten();
+
         let rsa_already_encrypted = state.decrypt_sensitive_value(&rsa_private_pem).is_ok();
         let ed_already_encrypted = state.decrypt_sensitive_value(&ed25519_private_pem).is_ok();
-        if rsa_already_encrypted && ed_already_encrypted {
+        let mldsa_already_encrypted = ml_dsa_65_private_pem
+            .as_deref()
+            .is_none_or(|value| state.decrypt_sensitive_value(value).is_ok());
+        if rsa_already_encrypted && ed_already_encrypted && mldsa_already_encrypted {
             continue;
         }
+
+        let encrypted_mldsa65 = match ml_dsa_65_private_pem {
+            None => None,
+            Some(pem) if mldsa_already_encrypted => Some(pem),
+            Some(pem) => match state.encrypt_sensitive_value(pem.as_bytes()) {
+                Ok(value) => Some(value),
+                Err(e) => {
+                    tracing::warn!(
+                        "failed to encrypt legacy realm ML-DSA-65 key for {realm_id}: {e}"
+                    );
+                    continue;
+                }
+            },
+        };
 
         let updated = oidc_core::models::RealmSigningKeys {
             realm_id,
@@ -2100,8 +2122,11 @@ pub async fn reencrypt_legacy_secrets(State(state): State<AppState>, auth: Admin
             },
             ed25519_kid,
             ed25519_public_x,
+            ml_dsa_65_private_pem: encrypted_mldsa65,
+            ml_dsa_65_kid,
+            ml_dsa_65_public_key,
             created_at,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         };
 
         if let Err(e) = RealmSigningKeysRepo.update(&mut conn, &updated).await {
@@ -2132,7 +2157,7 @@ pub async fn reencrypt_legacy_secrets(State(state): State<AppState>, auth: Admin
         }),
         ip_address: None,
         user_agent: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     if let Err(e) = AuditEventRepo.create(&mut conn, &audit).await {
         tracing::warn!("failed to write re-encryption audit event: {e}");
