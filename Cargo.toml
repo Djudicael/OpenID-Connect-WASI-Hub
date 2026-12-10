@@ -15,19 +15,19 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Workspace crates
-oidc-core = { version = "0.1.0", path = "crates/oidc-core" }
-oidc-repository = { version = "0.1.0", path = "crates/oidc-repository" }
-oidc-oidc = { version = "0.1.0", path = "crates/oidc-oidc" }
-oidc-apikey = { version = "0.1.0", path = "crates/oidc-apikey" }
-openid-connect-wasi = { version = "0.1.0", path = "crates/openid-connect-wasi" }
-oidc-wasi-http = { version = "0.1.0", path = "crates/oidc-wasi-http" }
+oidc-core = { version = "0.2.0", path = "crates/oidc-core" }
+oidc-repository = { version = "0.2.0", path = "crates/oidc-repository" }
+oidc-oidc = { version = "0.2.0", path = "crates/oidc-oidc" }
+oidc-apikey = { version = "0.2.0", path = "crates/oidc-apikey" }
+openid-connect-wasi = { version = "0.2.0", path = "crates/openid-connect-wasi" }
+oidc-wasi-http = { version = "0.2.0", path = "crates/oidc-wasi-http" }
 
 # Async / WASI
 wasip3 = { version = "0.11", features = ["http-compat"] }
