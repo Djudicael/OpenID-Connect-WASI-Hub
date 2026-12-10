@@ -43,6 +43,7 @@ class Sidebar extends BaseComponent {
   }
 
   disconnectedCallback() {
+    super.disconnectedCallback();
     window.removeEventListener('popstate', this._onPopState);
     window.removeEventListener('navigate', this._onPopState);
   }

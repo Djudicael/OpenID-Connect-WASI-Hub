@@ -75,6 +75,7 @@ class RolesPage extends BaseComponent {
   }
 
   async _loadRoles() {
+    const signal = this._newRequestSignal('roles');
     this.setState({ loading: true });
     try {
       const { search, page, pageSize, realmId } = this._state;
@@ -84,7 +85,8 @@ class RolesPage extends BaseComponent {
         ...(search ? { search } : {}),
         limit: String(pageSize),
         offset: String(offset),
-      }, this.signal);
+      }, signal);
+      if (signal.aborted) return;
       this.setState({
         roles: data.items || [],
         total: data.total || 0,
@@ -92,7 +94,7 @@ class RolesPage extends BaseComponent {
         selectedIds: new Set(),
       });
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || signal.aborted) return;
       handleApiError(err, 'Failed to load roles');
       this.setState({ roles: [], loading: false });
     }

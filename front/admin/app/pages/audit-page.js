@@ -39,12 +39,14 @@ class AuditPage extends BaseComponent {
         params.set('actor_id', actorSearch);
       }
 
+      const signal = this._newRequestSignal('audit');
       const data = await listAuditEvents({
         limit: String(pageSize),
         offset: String(offset),
         ...(eventTypeFilter ? { event_type: eventTypeFilter } : {}),
         ...(actorSearch ? { actor_id: actorSearch } : {}),
-      });
+      }, signal);
+      if (signal.aborted) return;
       const events = data.items || [];
       const total = data.total || 0;
 
@@ -61,6 +63,7 @@ class AuditPage extends BaseComponent {
         loading: false,
       });
     } catch (err) {
+      if (err.name === 'AbortError') return;
       showToast('Failed to load audit events', 'error');
       this.setState({ events: [], loading: false });
     }

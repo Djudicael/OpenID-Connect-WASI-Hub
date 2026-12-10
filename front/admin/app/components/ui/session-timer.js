@@ -20,6 +20,7 @@ class SessionTimer extends BaseComponent {
   }
 
   disconnectedCallback() {
+    super.disconnectedCallback();
     if (this._interval) clearInterval(this._interval);
   }
 

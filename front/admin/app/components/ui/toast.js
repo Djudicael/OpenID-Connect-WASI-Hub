@@ -24,6 +24,7 @@ class Toast extends BaseComponent {
   }
 
   disconnectedCallback() {
+    super.disconnectedCallback();
     if (this._timer) clearTimeout(this._timer);
   }
 

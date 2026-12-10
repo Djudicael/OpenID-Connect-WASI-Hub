@@ -49,6 +49,7 @@ class OrganizationsPage extends BaseComponent {
   }
 
   async _loadOrganizations() {
+    const signal = this._newRequestSignal('organizations');
     if (!this._state.realmId) {
       this.setState({ organizations: [], total: 0, loading: false });
       return;
@@ -61,12 +62,13 @@ class OrganizationsPage extends BaseComponent {
         ...(search ? { search } : {}),
         limit: pageSize,
         offset: (page - 1) * pageSize,
-      }, this.signal);
+      }, signal);
+      if (signal.aborted) return;
       this.setState({
         organizations: data.items || [], total: data.total || 0, loading: false,
       });
     } catch (error) {
-      if (error.name === 'AbortError') return;
+      if (error.name === 'AbortError' || signal.aborted) return;
       handleApiError(error, 'Failed to load organizations');
       this.setState({ organizations: [], loading: false });
     }

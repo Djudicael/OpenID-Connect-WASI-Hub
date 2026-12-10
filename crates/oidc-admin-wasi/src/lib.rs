@@ -6,13 +6,17 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Path;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
 const ADMIN_INDEX_HTML: &str = include_str!("../../../front/admin/dist/index.html");
 const ADMIN_BUNDLE_JS: &[u8] = include_bytes!("../../../front/admin/dist/js/index.js");
 const ADMIN_BUNDLE_CSS: &[u8] = include_bytes!("../../../front/admin/dist/style/bundle.css");
+
+const CACHE_CONTROL_IMMUTABLE: &str = "public, max-age=31536000, immutable";
+const CACHE_CONTROL_UNHASHED: &str = "public, max-age=300";
+const ADMIN_CSP: &str = "default-src 'self'; script-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';";
 
 pub fn app_router() -> Router {
     Router::new()
@@ -39,15 +43,36 @@ async fn admin_spa_fallback_handler(Path(path): Path<String>) -> Response {
 }
 
 async fn admin_javascript_handler(Path(path): Path<String>) -> Response {
-    match path.as_str() {
-        "index.js" => static_asset_response("text/javascript; charset=utf-8", ADMIN_BUNDLE_JS),
-        _ => not_found(),
+    if is_hashed_admin_javascript_path(&path) {
+        static_asset_response(
+            "text/javascript; charset=utf-8",
+            ADMIN_BUNDLE_JS,
+            CACHE_CONTROL_IMMUTABLE,
+        )
+    } else if path == "index.js" {
+        static_asset_response(
+            "text/javascript; charset=utf-8",
+            ADMIN_BUNDLE_JS,
+            CACHE_CONTROL_UNHASHED,
+        )
+    } else {
+        not_found()
     }
 }
 
 async fn admin_stylesheet_handler(Path(path): Path<String>) -> Response {
-    if is_admin_stylesheet_path(&path) {
-        static_asset_response("text/css; charset=utf-8", ADMIN_BUNDLE_CSS)
+    if is_hashed_admin_stylesheet_path(&path) {
+        static_asset_response(
+            "text/css; charset=utf-8",
+            ADMIN_BUNDLE_CSS,
+            CACHE_CONTROL_IMMUTABLE,
+        )
+    } else if is_admin_stylesheet_path(&path) {
+        static_asset_response(
+            "text/css; charset=utf-8",
+            ADMIN_BUNDLE_CSS,
+            CACHE_CONTROL_UNHASHED,
+        )
     } else {
         not_found()
     }
@@ -55,22 +80,39 @@ async fn admin_stylesheet_handler(Path(path): Path<String>) -> Response {
 
 fn admin_index_response() -> Response {
     let mut response = axum::response::Html(ADMIN_INDEX_HTML).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(ADMIN_CSP),
     );
     response
 }
 
-fn static_asset_response(content_type: &'static str, body: &'static [u8]) -> Response {
+fn static_asset_response(
+    content_type: &'static str,
+    body: &'static [u8],
+    cache_control: &'static str,
+) -> Response {
     let mut response = Response::new(Body::from(body));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        header::HeaderValue::from_static(content_type),
-    );
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
         header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
+        HeaderValue::from_static(cache_control),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
     );
     response
 }
@@ -79,14 +121,33 @@ fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "not found").into_response()
 }
 
+fn is_hex_hash(segment: &str) -> bool {
+    (6..=64).contains(&segment.len()) && segment.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_hashed_admin_javascript_path(path: &str) -> bool {
+    let Some(file) = path.rsplit('/').next() else {
+        return false;
+    };
+    file.strip_prefix("index.")
+        .and_then(|rest| rest.strip_suffix(".js"))
+        .is_some_and(is_hex_hash)
+}
+
+fn is_hashed_admin_stylesheet_path(path: &str) -> bool {
+    let Some(file) = path.rsplit('/').next() else {
+        return false;
+    };
+    file.strip_prefix("bundle.")
+        .and_then(|rest| rest.strip_suffix(".css"))
+        .is_some_and(is_hex_hash)
+}
+
 fn is_admin_stylesheet_path(path: &str) -> bool {
     matches!(
         path.rsplit('/').next(),
         Some("main.css") | Some("bundle.css")
-    ) || matches!(
-        path.rsplit('/').next(),
-        Some(file) if file.starts_with("bundle.") && file.ends_with(".css")
-    )
+    ) || is_hashed_admin_stylesheet_path(path)
 }
 
 fn is_admin_spa_path(path: &str) -> bool {
@@ -121,7 +182,10 @@ fn is_admin_spa_path(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_admin_spa_path, is_admin_stylesheet_path};
+    use super::{
+        is_admin_spa_path, is_admin_stylesheet_path, is_hashed_admin_javascript_path,
+        is_hashed_admin_stylesheet_path,
+    };
 
     #[test]
     fn admin_spa_fallback_skips_backend_and_file_routes() {
@@ -149,8 +213,31 @@ mod tests {
         assert!(is_admin_stylesheet_path("main.css"));
         assert!(is_admin_stylesheet_path("bundle.css"));
         assert!(is_admin_stylesheet_path("bundle.bfd6f784.css"));
+        assert!(is_hashed_admin_stylesheet_path("bundle.bfd6f784.css"));
+        assert!(!is_hashed_admin_stylesheet_path("bundle.css"));
         assert!(!is_admin_stylesheet_path("theme.css"));
     }
+
+    #[test]
+    fn javascript_handler_recognizes_hashed_bundles() {
+        assert!(is_hashed_admin_javascript_path("index.a1b2c3d4.js"));
+        assert!(!is_hashed_admin_javascript_path("index.js"));
+        assert!(!is_hashed_admin_javascript_path("index.nothex!.js"));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn cached_router() -> &'static Router {
+    static ROUTER: std::sync::OnceLock<Router> = std::sync::OnceLock::new();
+    ROUTER.get_or_init(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+            )
+            .try_init();
+        app_router()
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -164,12 +251,6 @@ impl wasip3::exports::http::handler::Guest for HttpServer {
     async fn handle(
         request: wasip3::http::types::Request,
     ) -> Result<wasip3::http::types::Response, wasip3::http::types::ErrorCode> {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-            )
-            .try_init();
-        oidc_wasi_http::handle(app_router(), request).await
+        oidc_wasi_http::handle(cached_router().clone(), request).await
     }
 }

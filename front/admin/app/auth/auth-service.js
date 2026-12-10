@@ -18,6 +18,7 @@ class AuthService {
       scope: 'openid profile email admin',
     };
     this._memoryTokens = null;
+    this._refreshPromise = null;
     this._loadTokens();
   }
 
@@ -50,12 +51,13 @@ class AuthService {
   }
 
   isAuthenticated() {
-    return this.tokens && this.tokens.expires_at > Date.now();
+    return Boolean(this.tokens && this.tokens.expires_at > Date.now());
   }
 
   clearSession() {
     this.tokens = null;
     this._memoryTokens = null;
+    this._refreshPromise = null;
     sessionStorage.removeItem(STORAGE_KEY);
     sessionStorage.removeItem(STATE_KEY);
     sessionStorage.removeItem(VERIFIER_KEY);
@@ -122,8 +124,17 @@ class AuthService {
 
   async getAccessToken() {
     if (!this.tokens) return null;
-    if (this.tokens.expires_at - Date.now() < 60000) {
-      await this._refresh();
+    const remainingMs = this.tokens.expires_at - Date.now();
+    if (remainingMs < 60000) {
+      if (this.tokens.refresh_token) {
+        await this._refresh();
+      } else if (remainingMs <= 0) {
+        this.clearSession();
+        return null;
+      }
+    }
+    if (!this.tokens || this.tokens.expires_at <= Date.now()) {
+      return null;
     }
     return this.tokens.access_token;
   }
@@ -257,28 +268,51 @@ class AuthService {
 
   async _refresh() {
     if (!this.tokens || !this.tokens.refresh_token) return;
-
-    const response = await fetch(`${this.config.authority}/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: this.tokens.refresh_token,
-        client_id: this.config.client_id,
-      }),
-    });
-
-    if (!response.ok) {
-      this.logout();
-      throw new Error('Token refresh failed');
+    if (this._refreshPromise) {
+      return this._refreshPromise;
     }
 
-    const administrationAccess = this.tokens.administration_access === true;
-    this.tokens = await response.json();
-    this.tokens.expires_at = Date.now() + this.tokens.expires_in * 1000;
-    this.tokens.administration_access = administrationAccess;
-    this._saveTokens();
-    await this._loadAdministrationAccess(this.tokens.access_token);
+    const refreshTask = (async () => {
+      const previous = { ...this.tokens };
+      const response = await fetch(`${this.config.authority}/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: previous.refresh_token,
+          client_id: this.config.client_id,
+        }),
+      });
+
+      if (!response.ok) {
+        this.logout();
+        throw new Error('Token refresh failed');
+      }
+
+      const refreshed = await response.json();
+      const expiresIn = Number(refreshed.expires_in ?? previous.expires_in ?? 900);
+      // Merge onto previous tokens so omitted id_token / refresh_token values are preserved.
+      this.tokens = {
+        ...previous,
+        ...refreshed,
+        id_token: refreshed.id_token || previous.id_token,
+        refresh_token: refreshed.refresh_token || previous.refresh_token,
+        expires_in: expiresIn,
+        expires_at: Date.now() + expiresIn * 1000,
+        administration_access: previous.administration_access === true,
+      };
+      this._saveTokens();
+      await this._loadAdministrationAccess(this.tokens.access_token);
+    })();
+
+    this._refreshPromise = refreshTask;
+    try {
+      await refreshTask;
+    } finally {
+      if (this._refreshPromise === refreshTask) {
+        this._refreshPromise = null;
+      }
+    }
   }
 
   logout() {

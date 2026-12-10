@@ -30,6 +30,7 @@ class ClientDetailPage extends BaseComponent {
   }
 
   disconnectedCallback() {
+    super.disconnectedCallback();
     window.removeEventListener('beforeunload', this._onBeforeUnload);
   }
 

@@ -68,6 +68,7 @@ class GroupsPage extends BaseComponent {
   }
 
   async _loadGroups() {
+    const signal = this._newRequestSignal('groups');
     this.setState({ loading: true });
     try {
       const { search, page, pageSize, realmId } = this._state;
@@ -77,7 +78,8 @@ class GroupsPage extends BaseComponent {
         ...(search ? { search } : {}),
         limit: String(pageSize),
         offset: String(offset),
-      }, this.signal);
+      }, signal);
+      if (signal.aborted) return;
       this.setState({
         groups: data.items || [],
         total: data.total || 0,
@@ -87,11 +89,12 @@ class GroupsPage extends BaseComponent {
       const allGroups = await listAllPages(
         listGroups,
         realmId ? { realm_id: realmId } : {},
-        this.signal,
+        signal,
       );
+      if (signal.aborted) return;
       this.setState({ allGroups });
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || signal.aborted) return;
       handleApiError(err, 'Failed to load groups');
       this.setState({ groups: [], loading: false });
     }

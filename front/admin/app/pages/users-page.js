@@ -64,6 +64,7 @@ class UsersPage extends BaseComponent {
   }
 
   async _loadUsers() {
+    const signal = this._newRequestSignal('users');
     this.setState({ loading: true });
     try {
       const { search, page, pageSize, realmId } = this._state;
@@ -73,7 +74,8 @@ class UsersPage extends BaseComponent {
         ...(search ? { search } : {}),
         limit: String(pageSize),
         offset: String(offset),
-      }, this.signal);
+      }, signal);
+      if (signal.aborted) return;
       this.setState({
         users: data.items || [],
         total: data.total || 0,
@@ -81,7 +83,7 @@ class UsersPage extends BaseComponent {
         selectedIds: new Set(),
       });
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || signal.aborted) return;
       handleApiError(err, 'Failed to load users');
       this.setState({ users: [], loading: false });
     }

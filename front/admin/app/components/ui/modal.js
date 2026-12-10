@@ -260,6 +260,14 @@ Modal.confirm = function (message, title = 'Confirm') {
     footer.setAttribute('slot', 'footer');
     footer.style.cssText = 'display:flex;justify-content:flex-end;gap:0.5rem;';
 
+    let settled = false;
+    const finish = (confirmed) => {
+      if (settled) return;
+      settled = true;
+      modal.remove();
+      resolve(confirmed);
+    };
+
     const cancelBtn = document.createElement('c-button');
     cancelBtn.setAttribute('variant', 'secondary');
     cancelBtn.textContent = 'Cancel';
@@ -268,13 +276,13 @@ Modal.confirm = function (message, title = 'Confirm') {
     const okBtn = document.createElement('c-button');
     okBtn.setAttribute('variant', 'danger');
     okBtn.textContent = 'Confirm';
-    okBtn.addEventListener('click', () => { resolve(true); modal.remove(); });
+    okBtn.addEventListener('click', () => { finish(true); });
 
     footer.appendChild(cancelBtn);
     footer.appendChild(okBtn);
     modal.appendChild(footer);
 
-    modal.addEventListener('close', () => { resolve(false); }, { once: true });
+    modal.addEventListener('close', () => { finish(false); }, { once: true });
 
     document.body.appendChild(modal);
     modal.open();

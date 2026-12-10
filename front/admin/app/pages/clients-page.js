@@ -92,6 +92,7 @@ class ClientsPage extends BaseComponent {
   }
 
   async _loadClients() {
+    const signal = this._newRequestSignal('clients');
     this.setState({ loading: true });
     try {
       const { search, page, pageSize, realmId } = this._state;
@@ -101,10 +102,11 @@ class ClientsPage extends BaseComponent {
         ...(search ? { search } : {}),
         limit: String(pageSize),
         offset: String(offset),
-      }, this.signal);
+      }, signal);
+      if (signal.aborted) return;
       this.setState({ clients: data.items || [], total: data.total || 0, loading: false, selectedIds: new Set() });
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || signal.aborted) return;
       handleApiError(err, 'Failed to load clients');
       this.setState({ clients: [], loading: false });
     }

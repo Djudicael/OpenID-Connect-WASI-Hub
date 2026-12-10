@@ -26,6 +26,7 @@ class SessionsPage extends BaseComponent {
   }
 
   async _loadSessions() {
+    const signal = this._newRequestSignal('sessions');
     this.setState({ loading: true });
     try {
       const { page, pageSize, showRevoked } = this._state;
@@ -34,7 +35,8 @@ class SessionsPage extends BaseComponent {
         limit: String(pageSize),
         offset: String(offset),
         ...(!showRevoked ? { revoked: 'false' } : {}),
-      }, this.signal);
+      }, signal);
+      if (signal.aborted) return;
       this.setState({
         sessions: data.items || [],
         total: data.total || 0,
@@ -42,7 +44,7 @@ class SessionsPage extends BaseComponent {
         selectedIds: new Set(),
       });
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || signal.aborted) return;
       handleApiError(err, 'Failed to load sessions');
       this.setState({ sessions: [], loading: false });
     }
