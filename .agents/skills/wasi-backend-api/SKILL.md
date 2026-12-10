@@ -30,14 +30,22 @@ wasip3::http::service::export!(HttpServer);
 struct HttpServer;
 
 #[cfg(target_arch = "wasm32")]
+fn cached_router() -> &'static Router {
+    static ROUTER: std::sync::OnceLock<Router> = std::sync::OnceLock::new();
+    ROUTER.get_or_init(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(/* RUST_LOG or "info" */)
+            .try_init();
+        app_router()
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
 impl wasip3::exports::http::handler::Guest for HttpServer {
     async fn handle(
         request: wasip3::http::types::Request,
     ) -> Result<wasip3::http::types::Response, wasip3::http::types::ErrorCode> {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(/* RUST_LOG or "info" */)
-            .try_init();
-        oidc_wasi_http::handle(app_router(), request).await
+        oidc_wasi_http::handle(cached_router().clone(), request).await
     }
 }
 ```
@@ -94,7 +102,7 @@ pub async fn get(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -141,8 +149,8 @@ Applied in `build_router_with_state`, inside out:
 2. `DefaultBodyLimit`.
 3. `cors::cors_layer()`.
 4. `security_headers::security_headers_middleware`.
-5. `rate_limit::rate_limit_middleware` (in-memory per instance; the proxy is
-   the real limiter in `proxy` mode).
+5. `rate_limit::rate_limit_middleware` (bounded in-memory per instance; defaults
+   to `proxy` mode on `wasm32` where the upstream proxy is the real limiter).
 6. `logging::logging_middleware`.
 7. `observability::instrument` when `OIDC_OBSERVABILITY_TIMING=1`.
 

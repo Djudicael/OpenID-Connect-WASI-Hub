@@ -57,11 +57,17 @@ wasip3::http::service::export!(HttpServer);
 struct HttpServer;
 
 #[cfg(target_arch = "wasm32")]
+fn cached_router() -> &'static Router {
+    static ROUTER: std::sync::OnceLock<Router> = std::sync::OnceLock::new();
+    ROUTER.get_or_init(|| app_router())
+}
+
+#[cfg(target_arch = "wasm32")]
 impl wasip3::exports::http::handler::Guest for HttpServer {
     async fn handle(
         request: wasip3::http::types::Request,
     ) -> Result<wasip3::http::types::Response, wasip3::http::types::ErrorCode> {
-        oidc_wasi_http::handle(app_router(), request).await
+        oidc_wasi_http::handle(cached_router().clone(), request).await
     }
 }
 ```
@@ -72,7 +78,7 @@ impl wasip3::exports::http::handler::Guest for HttpServer {
 ## Serving rules (`app_router`)
 
 - `/`, `/index.html`, `/admin`, `/admin/{*path}` → `index.html`.
-- `/js/index.js` → the bundle; other `/js/*` → 404.
+- `/js/index.<hash>.js` (immutable) and `/js/index.js` → the bundle; other `/js/*` → 404.
 - `/style/main.css`, `/style/bundle.css`, `/style/bundle.<hash>.css` → the CSS
   bundle; other `/style/*` → 404.
 - `/{*path}` → `index.html` only when `is_admin_spa_path` accepts it:
@@ -91,9 +97,10 @@ impl wasip3::exports::http::handler::Guest for HttpServer {
 
 - `content-type` is explicit per asset (`text/html`, `text/javascript;
   charset=utf-8`, `text/css; charset=utf-8`).
-- `cache-control: no-store` on `index.html` (and currently on all assets).
-  Hashed CSS (`bundle.<hash>.css`) may move to `public, max-age=31536000,
-  immutable`.
+- `cache-control: no-store` on `index.html`, `public, max-age=31536000,
+  immutable` on hashed bundles (`index.<hash>.js`, `bundle.<hash>.css`), and
+  `public, max-age=300` on unhashed compatibility aliases (`index.js`,
+  `bundle.css`, `main.css`).
 - When you touch headers, add `x-content-type-options: nosniff` and a CSP
   that mirrors the `<meta>` CSP in `front/admin/index.html`; keep both in sync
   with `front/admin/dev.js`.

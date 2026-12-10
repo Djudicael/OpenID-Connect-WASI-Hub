@@ -13,7 +13,7 @@ targets.
 
 ## Version
 
-Always use the **latest release** (currently `0.3.0`). Check with
+Always use the **latest release** (currently `0.4.0`). Check with
 `cargo info wasi-pg-client` and bump it through the `update-dependencies`
 skill. From 0.2.1 on, the wasm transport needs the P3 async executor, which
 the Hub provides through `wasip3::exports::http::handler::Guest` (see
@@ -44,7 +44,9 @@ keep a pool between requests; pooling belongs outside the component
 - `AppState.db_config` / `OidcState.db_config` hold a `wasi_pg_client::Config`
   parsed once from `OIDC_DATABASE_URL`.
 - Open a connection with `OidcState::connect()` or, in admin handlers,
-  `router::admin::connect(&state)`. Both wrap
+  `router::admin::connect_for_auth(&state, &auth)` (which reuses the connection
+  already opened during `AdminAuth` extraction, falling back to `connect(&state)`).
+  Both wrap
   `wasi_pg_client::Connection::connect` in `oidc_repository::Connection`.
 - Repositories are unit structs (`pub struct ClientRepo;`) whose methods take
   `conn: &mut Connection`, so one connection serves several repositories.
@@ -108,7 +110,7 @@ codes) must be atomic: a conditional `UPDATE … RETURNING` or a transaction.
 | anything else | `Internal` (log at `error`, never expose the message) |
 
 If a caller needs another distinction (foreign key, not null), extend
-`pg_err` using `wasi_pg_client::error::sqlstate` codes rather than matching
+`pg_err` using `wasi_pg_client::sqlstate` codes rather than matching
 strings at call sites.
 
 ## Migrations
