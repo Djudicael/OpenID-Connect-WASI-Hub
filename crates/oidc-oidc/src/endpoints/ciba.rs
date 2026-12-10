@@ -391,12 +391,24 @@ fn acr_satisfies(actual: &str, requested: &str) -> bool {
         || (actual == oidc_core::utils::ACR_SILVER && requested == oidc_core::utils::ACR_BRONZE)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn native_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 async fn send_ping(uri: &str, token: &str, auth_req_id: &str) -> Result<(), String> {
     let body =
         serde_json::to_vec(&json!({"auth_req_id": auth_req_id})).map_err(|e| e.to_string())?;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let response = reqwest::Client::new()
+        let response = native_http_client()
             .post(uri)
             .bearer_auth(token)
             .header("Content-Type", "application/json")

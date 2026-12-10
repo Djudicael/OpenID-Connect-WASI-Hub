@@ -24,7 +24,8 @@ const USER_COLUMNS: &str = r#"
 pub struct UserRoleRepo;
 
 impl UserRoleRepo {
-    /// Return permissions from roles assigned directly or through groups.
+    /// Return permissions from active roles assigned directly or through active groups,
+    /// recursively expanding only active composite parent/child roles.
     pub async fn find_effective_permissions(
         &self,
         conn: &mut Connection,
@@ -32,12 +33,24 @@ impl UserRoleRepo {
     ) -> Result<Vec<String>, OidcError> {
         conn.query_params(
             "WITH RECURSIVE direct_roles(id) AS (\
-               SELECT role_id FROM user_roles WHERE user_id = $1 \
-               UNION SELECT gr.role_id FROM group_roles gr JOIN user_groups ug ON ug.group_id = gr.group_id WHERE ug.user_id = $1\
+               SELECT ur.role_id FROM user_roles ur \
+               JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL \
+               WHERE ur.user_id = $1 \
+               UNION \
+               SELECT gr.role_id FROM group_roles gr \
+               JOIN user_groups ug ON ug.group_id = gr.group_id \
+               JOIN groups g ON g.id = gr.group_id AND g.deleted_at IS NULL \
+               JOIN roles r ON r.id = gr.role_id AND r.deleted_at IS NULL \
+               WHERE ug.user_id = $1\
              ), effective(id) AS (\
                SELECT id FROM direct_roles \
-               UNION SELECT rc.child_role_id FROM role_composites rc JOIN effective e ON rc.parent_role_id = e.id\
-             ) SELECT DISTINCT jsonb_array_elements_text(r.permissions) AS permission FROM roles r JOIN effective e ON e.id = r.id WHERE r.deleted_at IS NULL ORDER BY permission",
+               UNION \
+               SELECT rc.child_role_id FROM role_composites rc \
+               JOIN effective e ON rc.parent_role_id = e.id \
+               JOIN roles r_child ON r_child.id = rc.child_role_id AND r_child.deleted_at IS NULL\
+             ) SELECT DISTINCT jsonb_array_elements_text(r.permissions) AS permission \
+               FROM roles r JOIN effective e ON e.id = r.id \
+               WHERE r.deleted_at IS NULL ORDER BY permission",
             &[&user_id],
         )
         .await

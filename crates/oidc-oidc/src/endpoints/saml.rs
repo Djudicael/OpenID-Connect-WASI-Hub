@@ -960,6 +960,7 @@ pub async fn broker_acs(
         offline_session: false,
         offline_max_expires_at: None,
         created_at: now,
+        auth_time: Some(now),
         last_used_at: None,
         token_family_id: None,
         previous_session_id: None,

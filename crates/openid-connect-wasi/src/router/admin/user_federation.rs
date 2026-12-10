@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::middleware::admin_auth::AdminAuth;
 use crate::router::admin::{
-    admin_or_forbidden, conflict, connect, internal_error, not_found, realm_or_forbidden,
+    admin_or_forbidden, conflict, connect_for_auth, internal_error, not_found, realm_or_forbidden,
 };
 use crate::state::AppState;
 
@@ -97,7 +97,7 @@ pub async fn list(
     if let Some(response) = realm_or_forbidden(&auth, query.realm_id) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -179,7 +179,7 @@ pub async fn create(
     if let Err(error) = provider.validate() {
         return invalid(&error.to_string());
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -221,7 +221,7 @@ pub async fn update(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -295,7 +295,7 @@ pub async fn delete_provider(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -321,7 +321,7 @@ pub async fn test_connection(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -361,7 +361,7 @@ pub async fn sync(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(value) => value,
         Err(response) => return response,
     };

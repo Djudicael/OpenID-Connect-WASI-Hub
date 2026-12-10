@@ -148,9 +148,14 @@ impl PasswordFlow {
             ));
         }
 
-        let mut conn = state.connect().await?;
+        /// Valid PHC-encoded Argon2id hash (m=19456, t=2, p=1) executed on unknown
+        /// identifiers so password verification timing does not leak account existence.
+        const DUMMY_ARGON2ID_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-        with_transaction!(conn, pg_err, {
+        let mut conn = state.connect().await?;
+        let mut failed_login_audit: Option<AuditEvent> = None;
+
+        let tx_result: Result<PasswordFlowOutcome, OidcError> = with_transaction!(conn, pg_err, {
             // Resolve realm by name (defaults to "master" for backward compat)
             let realm_name = realm_name.unwrap_or("master");
             let realm = match RealmRepo.find_by_name(&mut conn, realm_name).await? {
@@ -179,6 +184,8 @@ impl PasswordFlow {
                     "Too many failed attempts. Please try again later.".to_string(),
                 ));
             }
+
+            let normalized_identifier = email.trim().to_ascii_lowercase();
 
             // Resolve local users first, then enabled LDAP/Active Directory providers.
             let mut federation_amr = None;
@@ -217,10 +224,25 @@ impl PasswordFlow {
                             user
                         }
                         None => {
-                            let _ = state.hasher.verify(
-                                "dummy",
-                                "$argon2id$v=19$m=19456,t=2,p=1$dummysalt$dummyhash",
-                            );
+                            // Run full Argon2id verification against a valid PHC dummy hash
+                            // to equalize response timing with existing accounts.
+                            let _ = state.hasher.verify(password, DUMMY_ARGON2ID_HASH);
+                            failed_login_audit = Some(AuditEvent {
+                                id: generate_uuid_v7(),
+                                realm_id: Some(realm.id),
+                                event_type: "LOGIN_FAILURE".to_string(),
+                                actor_id: local_user.as_ref().map(|u| u.id),
+                                actor_type: ActorType::User,
+                                target_type: None,
+                                target_id: None,
+                                details: serde_json::json!({
+                                    "identifier": normalized_identifier,
+                                    "email": email,
+                                }),
+                                ip_address: None,
+                                user_agent: None,
+                                created_at: jiff::Timestamp::now(),
+                            });
                             return Err(OidcError::AuthenticationFailed(
                                 "Invalid credentials".to_string(),
                             ));
@@ -229,21 +251,8 @@ impl PasswordFlow {
                 }
             };
 
-            if !user.enabled {
-                return Err(OidcError::AuthorizationDenied(
-                    "Account disabled".to_string(),
-                ));
-            }
-            if OrganizationRepo
-                .is_managed_user_blocked(&mut conn, user.id)
-                .await?
-            {
-                return Err(OidcError::AuthorizationDenied(
-                    "Account organization is disabled".to_string(),
-                ));
-            }
-
-            // Directory passwords are verified by the configured gateway.
+            // Verify password BEFORE checking account/organization disabled status so
+            // attackers cannot probe account existence or disabled state with wrong passwords.
             let valid = if federation_amr.is_some() {
                 true
             } else {
@@ -259,23 +268,40 @@ impl PasswordFlow {
             };
 
             if !valid {
-                // Log failed attempt for brute-force tracking via the repository
-                let audit = AuditEvent {
+                // Defer persisting the failure record until after `with_transaction!` rolls back
+                // so the `LOGIN_FAILURE` audit row is actually committed to PostgreSQL.
+                failed_login_audit = Some(AuditEvent {
                     id: generate_uuid_v7(),
                     realm_id: Some(realm.id),
                     event_type: "LOGIN_FAILURE".to_string(),
-                    actor_id: None,
+                    actor_id: Some(user.id),
                     actor_type: ActorType::User,
-                    target_type: None,
-                    target_id: None,
-                    details: serde_json::json!({"email": email}),
+                    target_type: Some("user".to_string()),
+                    target_id: Some(user.id),
+                    details: serde_json::json!({
+                        "identifier": normalized_identifier,
+                        "email": email,
+                    }),
                     ip_address: None,
                     user_agent: None,
                     created_at: jiff::Timestamp::now(),
-                };
-                let _ = AuditEventRepo.create(&mut conn, &audit).await;
+                });
                 return Err(OidcError::AuthenticationFailed(
                     "Invalid credentials".to_string(),
+                ));
+            }
+
+            if !user.enabled {
+                return Err(OidcError::AuthorizationDenied(
+                    "Account disabled".to_string(),
+                ));
+            }
+            if OrganizationRepo
+                .is_managed_user_blocked(&mut conn, user.id)
+                .await?
+            {
+                return Err(OidcError::AuthorizationDenied(
+                    "Account organization is disabled".to_string(),
                 ));
             }
 
@@ -506,6 +532,7 @@ impl PasswordFlow {
                 offline_session: false,
                 offline_max_expires_at: None,
                 created_at: now,
+                auth_time: Some(now),
                 last_used_at: None,
                 token_family_id: Some(generate_uuid_v7()),
                 previous_session_id: None,
@@ -555,6 +582,16 @@ impl PasswordFlow {
                 user_given_name: user.given_name,
                 user_family_name: user.family_name,
             }))
-        })
+        });
+
+        // Persist LOGIN_FAILURE outside the rolled-back transaction so brute-force
+        // counters actually increment in PostgreSQL.
+        if let Some(audit) = failed_login_audit
+            && let Err(error) = AuditEventRepo.create(&mut conn, &audit).await
+        {
+            tracing::warn!("failed to record LOGIN_FAILURE audit event: {error}");
+        }
+
+        tx_result
     }
 }

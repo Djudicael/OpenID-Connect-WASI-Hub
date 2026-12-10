@@ -16,8 +16,8 @@ use oidc_repository::repositories::realm_signing_keys_repo::RealmSigningKeysRepo
 
 use crate::middleware::admin_auth::AdminAuth;
 use crate::router::admin::{
-    admin_or_forbidden, bad_request, conflict, connect, internal_error, not_found,
-    realm_or_forbidden, scoped_realm,
+    admin_or_forbidden, bad_request, conflict, connect_for_auth, internal_error, not_found,
+    realm_or_forbidden, scoped_realm, validate_pagination,
 };
 use crate::state::AppState;
 
@@ -46,7 +46,11 @@ pub async fn list(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let (limit, offset) = match validate_pagination(query.limit, query.offset) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -61,7 +65,7 @@ pub async fn list(
             }
         }
     } else {
-        let realms = match RealmRepo.list(&mut conn, query.limit, query.offset).await {
+        let realms = match RealmRepo.list(&mut conn, limit, offset).await {
             Ok(r) => r,
             Err(e) => {
                 tracing::error!("list realms error: {e}");
@@ -97,7 +101,7 @@ pub async fn get(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -134,7 +138,7 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -266,7 +270,7 @@ pub async fn update(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -330,7 +334,7 @@ pub async fn preview_email_template(
     if let Some(r) = realm_or_forbidden(&auth, id) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -373,15 +377,23 @@ pub async fn delete(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if let Err(e) = RealmSigningKeysRepo.delete_by_realm_id(&mut conn, id).await {
-        tracing::warn!("delete realm signing keys error: {e}");
-    }
-    match RealmRepo.delete(&mut conn, id).await {
-        Ok(()) => Json(json!({"deleted": true})).into_response(),
+    let tx_result: Result<(), oidc_core::OidcError> =
+        oidc_repository::with_transaction!(&mut conn, oidc_repository::mapper::pg_err, {
+            RealmSigningKeysRepo
+                .delete_by_realm_id(&mut conn, id)
+                .await?;
+            RealmRepo.delete(&mut conn, id).await?;
+            Ok(())
+        });
+    match tx_result {
+        Ok(()) => {
+            state.oidc_state().invalidate_realm_token_service(id);
+            Json(json!({"deleted": true})).into_response()
+        }
         Err(e) => {
             tracing::error!("delete realm error: {e}");
             internal_error()
@@ -399,7 +411,7 @@ pub async fn get_password_policy(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -454,7 +466,7 @@ pub async fn update_password_policy(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -561,7 +573,7 @@ pub async fn list_identity_providers(
         }
         Err(error) => return error.into_response(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -633,7 +645,7 @@ pub async fn create_identity_provider(
     if let Some(response) = realm_or_forbidden(&auth, req.realm_id) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -804,7 +816,7 @@ pub async fn get_identity_provider(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -869,7 +881,7 @@ pub async fn update_identity_provider(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -994,7 +1006,7 @@ pub async fn delete_identity_provider(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };

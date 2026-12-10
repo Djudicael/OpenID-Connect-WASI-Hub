@@ -180,16 +180,48 @@ impl GroupRepo {
         conn: &mut Connection,
         realm_id: Option<Uuid>,
     ) -> Result<i64, OidcError> {
-        let sql = match realm_id {
-            Some(_) => "SELECT COUNT(*) FROM groups WHERE deleted_at IS NULL AND realm_id = $1",
-            None => "SELECT COUNT(*) FROM groups WHERE deleted_at IS NULL",
-        };
-        let result = match realm_id.as_ref() {
-            Some(rid) => conn
-                .query_params(sql, &[rid])
+        self.count_filtered(conn, realm_id, None).await
+    }
+
+    /// Count groups matching the optional realm and search filters.
+    pub async fn count_filtered(
+        &self,
+        conn: &mut Connection,
+        realm_id: Option<Uuid>,
+        search: Option<&str>,
+    ) -> Result<i64, OidcError> {
+        let mut where_clauses = vec!["deleted_at IS NULL".to_string()];
+        let mut param_idx = 1usize;
+
+        if realm_id.is_some() {
+            where_clauses.push(format!("realm_id = ${param_idx}"));
+            param_idx += 1;
+        }
+        if search.is_some() {
+            where_clauses.push(format!(
+                "(name ILIKE ${} OR description ILIKE ${})",
+                param_idx, param_idx
+            ));
+        }
+
+        let where_sql = where_clauses.join(" AND ");
+        let sql = format!("SELECT COUNT(*) FROM groups WHERE {where_sql}");
+
+        let pattern = search.map(|s| format!("%{}%", escape_like(s)));
+        let mut params: Vec<&dyn wasi_pg_client::ToSql> = Vec::new();
+        if let Some(rid) = realm_id.as_ref() {
+            params.push(rid);
+        }
+        if let Some(ref p) = pattern {
+            params.push(p);
+        }
+
+        let result = if params.is_empty() {
+            conn.query(&sql).await.map_err(mapper::pg_err)?
+        } else {
+            conn.query_params(&sql, &params)
                 .await
-                .map_err(mapper::pg_err)?,
-            None => conn.query_params(sql, &[]).await.map_err(mapper::pg_err)?,
+                .map_err(mapper::pg_err)?
         };
         let row = result
             .into_rows()

@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{admin_or_forbidden, connect, internal_error, not_found, realm_or_forbidden};
+use super::{admin_or_forbidden, connect_for_auth, internal_error, not_found, realm_or_forbidden};
 use crate::{middleware::admin_auth::AdminAuth, state::AppState};
 
 #[derive(Deserialize)]
@@ -134,7 +134,7 @@ pub async fn list_profiles(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -168,7 +168,7 @@ pub async fn create_profile(
     if let Err(e) = v.validate() {
         return oidc_error(e);
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -192,7 +192,7 @@ pub async fn update_profile(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -235,7 +235,7 @@ pub async fn delete_profile(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -264,7 +264,7 @@ pub async fn list_policies(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -301,7 +301,7 @@ pub async fn create_policy(
     if let Err(e) = v.validate() {
         return oidc_error(e);
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -328,7 +328,7 @@ pub async fn update_policy(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -377,7 +377,7 @@ pub async fn delete_policy(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -406,7 +406,7 @@ pub async fn evaluate(
     if let Some(r) = realm_or_forbidden(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };

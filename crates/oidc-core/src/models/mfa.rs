@@ -11,6 +11,8 @@ pub struct TotpCredential {
     pub label: String,
     pub created_at: Timestamp,
     pub last_used_at: Option<Timestamp>,
+    #[serde(default)]
+    pub last_used_step: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

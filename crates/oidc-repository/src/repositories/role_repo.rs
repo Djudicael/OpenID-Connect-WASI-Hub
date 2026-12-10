@@ -196,16 +196,48 @@ impl RoleRepo {
         conn: &mut Connection,
         realm_id: Option<Uuid>,
     ) -> Result<i64, OidcError> {
-        let sql = match realm_id {
-            Some(_) => "SELECT COUNT(*) FROM roles WHERE deleted_at IS NULL AND realm_id = $1",
-            None => "SELECT COUNT(*) FROM roles WHERE deleted_at IS NULL",
-        };
-        let result = match realm_id.as_ref() {
-            Some(rid) => conn
-                .query_params(sql, &[rid])
+        self.count_filtered(conn, realm_id, None).await
+    }
+
+    /// Count roles matching the optional realm and search filters.
+    pub async fn count_filtered(
+        &self,
+        conn: &mut Connection,
+        realm_id: Option<Uuid>,
+        search: Option<&str>,
+    ) -> Result<i64, OidcError> {
+        let mut where_clauses = vec!["deleted_at IS NULL".to_string()];
+        let mut param_idx = 1usize;
+
+        if realm_id.is_some() {
+            where_clauses.push(format!("realm_id = ${param_idx}"));
+            param_idx += 1;
+        }
+        if search.is_some() {
+            where_clauses.push(format!(
+                "(name ILIKE ${} OR description ILIKE ${})",
+                param_idx, param_idx
+            ));
+        }
+
+        let where_sql = where_clauses.join(" AND ");
+        let sql = format!("SELECT COUNT(*) FROM roles WHERE {where_sql}");
+
+        let pattern = search.map(|s| format!("%{}%", escape_like(s)));
+        let mut params: Vec<&dyn wasi_pg_client::ToSql> = Vec::new();
+        if let Some(rid) = realm_id.as_ref() {
+            params.push(rid);
+        }
+        if let Some(ref p) = pattern {
+            params.push(p);
+        }
+
+        let result = if params.is_empty() {
+            conn.query(&sql).await.map_err(mapper::pg_err)?
+        } else {
+            conn.query_params(&sql, &params)
                 .await
-                .map_err(mapper::pg_err)?,
-            None => conn.query_params(sql, &[]).await.map_err(mapper::pg_err)?,
+                .map_err(mapper::pg_err)?
         };
         let row = result
             .into_rows()
@@ -237,19 +269,31 @@ impl RoleRepo {
             .collect::<Result<Vec<_>, _>>()
     }
 
-    /// Find direct, group-derived, and recursively inherited composite roles.
+    /// Find direct, active-group-derived, and recursively inherited active composite roles.
     pub async fn find_effective_by_user_id(
         &self,
         conn: &mut Connection,
         user_id: Uuid,
     ) -> Result<Vec<Role>, OidcError> {
         let sql = "WITH RECURSIVE direct_roles(id) AS (\
-               SELECT role_id FROM user_roles WHERE user_id = $1 \
-               UNION SELECT gr.role_id FROM group_roles gr JOIN user_groups ug ON ug.group_id = gr.group_id WHERE ug.user_id = $1\
+               SELECT ur.role_id FROM user_roles ur \
+               JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL \
+               WHERE ur.user_id = $1 \
+               UNION \
+               SELECT gr.role_id FROM group_roles gr \
+               JOIN user_groups ug ON ug.group_id = gr.group_id \
+               JOIN groups g ON g.id = gr.group_id AND g.deleted_at IS NULL \
+               JOIN roles r ON r.id = gr.role_id AND r.deleted_at IS NULL \
+               WHERE ug.user_id = $1\
              ), effective(id) AS (\
                SELECT id FROM direct_roles \
-               UNION SELECT rc.child_role_id FROM role_composites rc JOIN effective e ON rc.parent_role_id = e.id\
-             ) SELECT roles.id, roles.realm_id, roles.name, roles.description, roles.permissions, roles.created_at, roles.updated_at, roles.client_id FROM roles JOIN effective ON effective.id = roles.id WHERE roles.deleted_at IS NULL ORDER BY roles.name";
+               UNION \
+               SELECT rc.child_role_id FROM role_composites rc \
+               JOIN effective e ON rc.parent_role_id = e.id \
+               JOIN roles r_child ON r_child.id = rc.child_role_id AND r_child.deleted_at IS NULL\
+             ) SELECT roles.id, roles.realm_id, roles.name, roles.description, roles.permissions, roles.created_at, roles.updated_at, roles.client_id \
+               FROM roles JOIN effective ON effective.id = roles.id \
+               WHERE roles.deleted_at IS NULL ORDER BY roles.name";
         conn.query_params(sql, &[&user_id])
             .await
             .map_err(mapper::pg_err)?
@@ -267,12 +311,26 @@ impl RoleRepo {
     ) -> Result<Vec<(String, Option<String>)>, OidcError> {
         conn.query_params(
             "WITH RECURSIVE direct_roles(id) AS (\
-               SELECT role_id FROM user_roles WHERE user_id = $1 \
-               UNION SELECT gr.role_id FROM group_roles gr JOIN user_groups ug ON ug.group_id = gr.group_id WHERE ug.user_id = $1\
+               SELECT ur.role_id FROM user_roles ur \
+               JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL \
+               WHERE ur.user_id = $1 \
+               UNION \
+               SELECT gr.role_id FROM group_roles gr \
+               JOIN user_groups ug ON ug.group_id = gr.group_id \
+               JOIN groups g ON g.id = gr.group_id AND g.deleted_at IS NULL \
+               JOIN roles r ON r.id = gr.role_id AND r.deleted_at IS NULL \
+               WHERE ug.user_id = $1\
              ), effective(id) AS (\
                SELECT id FROM direct_roles \
-               UNION SELECT rc.child_role_id FROM role_composites rc JOIN effective e ON rc.parent_role_id = e.id\
-             ) SELECT DISTINCT r.name, c.client_id FROM roles r JOIN effective e ON e.id = r.id LEFT JOIN clients c ON c.id = r.client_id AND c.deleted_at IS NULL WHERE r.deleted_at IS NULL AND (r.client_id IS NULL OR c.id IS NOT NULL) ORDER BY c.client_id NULLS FIRST, r.name",
+               UNION \
+               SELECT rc.child_role_id FROM role_composites rc \
+               JOIN effective e ON rc.parent_role_id = e.id \
+               JOIN roles r_child ON r_child.id = rc.child_role_id AND r_child.deleted_at IS NULL\
+             ) SELECT DISTINCT r.name, c.client_id FROM roles r \
+               JOIN effective e ON e.id = r.id \
+               LEFT JOIN clients c ON c.id = r.client_id AND c.deleted_at IS NULL \
+               WHERE r.deleted_at IS NULL AND (r.client_id IS NULL OR c.id IS NOT NULL) \
+               ORDER BY c.client_id NULLS FIRST, r.name",
             &[&user_id],
         )
         .await

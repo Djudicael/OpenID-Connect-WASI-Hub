@@ -1,12 +1,24 @@
 use oidc_core::OidcError;
 
+#[cfg(not(target_arch = "wasm32"))]
+fn native_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// Resolve TXT records through DNS-over-HTTPS on native and WASI P3 HTTP transports.
 pub async fn txt_records(name: &str) -> Result<Vec<String>, OidcError> {
     let endpoint = std::env::var("OIDC_DNS_OVER_HTTPS_URL")
         .unwrap_or_else(|_| "https://cloudflare-dns.com/dns-query".into());
     let url = format!("{}?name={}&type=TXT", endpoint, urlencoding::encode(name));
     #[cfg(not(target_arch = "wasm32"))]
-    let json: serde_json::Value = reqwest::Client::new()
+    let json: serde_json::Value = native_http_client()
         .get(&url)
         .header("Accept", "application/dns-json")
         .send()

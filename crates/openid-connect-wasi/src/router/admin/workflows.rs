@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{admin_or_forbidden, connect, internal_error, not_found, realm_or_forbidden};
+use super::{admin_or_forbidden, connect_for_auth, internal_error, not_found, realm_or_forbidden};
 use crate::{middleware::admin_auth::AdminAuth, state::AppState};
 
 #[derive(Deserialize)]
@@ -82,7 +82,7 @@ pub async fn list(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -126,7 +126,7 @@ pub async fn create(
     if let Err(e) = value.validate() {
         return oidc_error(e);
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -147,7 +147,7 @@ pub async fn update(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -197,7 +197,7 @@ pub async fn delete_workflow(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -220,7 +220,7 @@ pub async fn activate(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -243,12 +243,17 @@ pub async fn executions(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let limit = q.limit.unwrap_or(100);
+    if limit < 1 {
+        return oidc_error(OidcError::InvalidInput("limit must be >= 1".into()));
+    }
+    let limit = limit.min(crate::router::admin::MAX_PAGE_LIMIT);
+    let mut c = match crate::router::admin::connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
     match WorkflowRepo
-        .list_executions(&mut c, realm, q.workflow_id, q.limit.unwrap_or(100))
+        .list_executions(&mut c, realm, q.workflow_id, limit)
         .await
     {
         Ok(items) => Json(json!({"items":items})).into_response(),
@@ -264,14 +269,16 @@ pub async fn run_due(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let limit = req.limit.unwrap_or(500);
+    if limit < 1 {
+        return oidc_error(OidcError::InvalidInput("limit must be >= 1".into()));
+    }
+    let limit = limit.min(500);
+    let mut c = match crate::router::admin::connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    match WorkflowRepo
-        .run_due(&mut c, Some(realm), req.limit.unwrap_or(500), true)
-        .await
-    {
+    match WorkflowRepo.run_due(&mut c, Some(realm), limit, true).await {
         Ok(report) => Json(report).into_response(),
         Err(e) => oidc_error(e),
     }
@@ -284,7 +291,7 @@ pub async fn retry(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -304,7 +311,7 @@ pub async fn cancel(
     if let Some(r) = authorize(&auth, realm) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };

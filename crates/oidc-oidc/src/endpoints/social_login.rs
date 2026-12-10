@@ -650,6 +650,7 @@ pub async fn social_login_callback_handler(
         offline_session: false,
         offline_max_expires_at: None,
         created_at: now,
+        auth_time: Some(now),
         last_used_at: None,
         token_family_id: Some(generate_uuid_v7()),
         previous_session_id: None,
@@ -813,6 +814,18 @@ pub async fn list_identity_providers_handler(
     Json(json!({"items": items})).into_response()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn native_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// Exchange an authorization code for tokens with the upstream IdP.
 async fn exchange_code_for_tokens(
     state: &OidcState,
@@ -839,7 +852,7 @@ async fn exchange_code_for_tokens(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let client = reqwest::Client::new();
+        let client = native_http_client();
         let response = client
             .post(&provider.token_url)
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -889,7 +902,7 @@ async fn get_upstream_userinfo(
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _state = state; // suppress unused warning
-        let client = reqwest::Client::new();
+        let client = native_http_client();
         let response = client
             .get(&provider.userinfo_url)
             .header("Authorization", format!("Bearer {}", access_token))

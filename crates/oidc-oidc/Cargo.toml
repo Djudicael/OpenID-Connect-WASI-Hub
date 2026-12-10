@@ -40,9 +40,9 @@ rustls = { workspace = true }
 webpki-roots = { workspace = true }
 lber = { workspace = true }
 bytes = { workspace = true }
+futures-concurrency = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-futures-concurrency = { workspace = true }
 oidc-wasi-http = { workspace = true }
 wasip3 = { workspace = true }
 

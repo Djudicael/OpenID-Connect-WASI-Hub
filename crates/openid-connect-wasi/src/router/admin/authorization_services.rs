@@ -12,7 +12,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{admin_or_forbidden, conflict, connect, internal_error, not_found, realm_or_forbidden};
+use super::{
+    admin_or_forbidden, conflict, connect, connect_for_auth, internal_error, not_found,
+    realm_or_forbidden,
+};
 use crate::middleware::admin_auth::AdminAuth;
 use crate::state::AppState;
 
@@ -146,7 +149,7 @@ pub async fn list_resources(
     if let Err(r) = require_server(&state, &auth, q.resource_server_id).await {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -176,7 +179,7 @@ pub async fn create_resource(
     if !req.attributes.is_object() {
         return invalid("resource attributes must be a JSON object");
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -228,7 +231,7 @@ pub async fn update_resource(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -286,7 +289,7 @@ pub async fn delete_resource(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -315,7 +318,7 @@ pub async fn list_policies(
     if let Err(r) = require_server(&state, &auth, q.resource_server_id).await {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -339,7 +342,7 @@ pub async fn create_policy(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -383,7 +386,7 @@ pub async fn update_policy(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -430,7 +433,7 @@ pub async fn delete_policy(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -459,7 +462,7 @@ pub async fn list_permissions(
     if let Err(r) = require_server(&state, &auth, q.resource_server_id).await {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -483,7 +486,7 @@ pub async fn create_permission(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -537,7 +540,7 @@ pub async fn update_permission(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -600,7 +603,7 @@ pub async fn delete_permission(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -629,7 +632,7 @@ pub async fn list_tickets(
     if let Err(r) = require_server(&state, &auth, q.resource_server_id).await {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -649,7 +652,7 @@ pub async fn revoke_ticket(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -677,7 +680,7 @@ pub async fn list_rpts(
     if let Err(r) = require_server(&state, &auth, q.resource_server_id).await {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -697,7 +700,7 @@ pub async fn revoke_rpt(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };

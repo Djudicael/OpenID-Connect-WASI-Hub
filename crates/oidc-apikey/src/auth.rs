@@ -69,18 +69,18 @@ pub trait ApiKeyVerifierState: Clone + Send + Sync + 'static {
     fn db_config(&self) -> &wasi_pg_client::Config;
 }
 
-impl<S: ApiKeyVerifierState> FromRequestParts<S> for ApiKeyAuth {
-    type Rejection = ApiKeyError;
+impl ApiKeyAuth {
+    /// Verify a syntactically valid raw API key using an existing database connection,
+    /// recording throttled usage telemetry on success.
+    pub async fn verify_on_connection(
+        conn: &mut Connection,
+        raw_key: &str,
+    ) -> Result<Self, ApiKeyError> {
+        if !ApiKeyService::is_valid_key_format(raw_key) {
+            return Err(ApiKeyError::Invalid);
+        }
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let raw_key = extract_raw_key(parts).ok_or(ApiKeyError::Missing)?;
-
-        let conn = wasi_pg_client::Connection::connect(state.db_config())
-            .await
-            .map_err(|_| ApiKeyError::Invalid)?;
-        let mut conn = Connection::from_pg_client(conn);
-
-        let api_key = ApiKeyService::verify_key(&mut conn, &raw_key)
+        let api_key = ApiKeyService::verify_key(conn, raw_key)
             .await
             .map_err(|e| match e {
                 oidc_core::OidcError::AuthenticationFailed(msg) => {
@@ -96,14 +96,32 @@ impl<S: ApiKeyVerifierState> FromRequestParts<S> for ApiKeyAuth {
                 _ => ApiKeyError::Invalid,
             })?;
 
-        // Best-effort usage tracking (fire-and-forget)
-        let _ = ApiKeyService::increment_usage(&mut conn, api_key.id).await;
-
-        // Gracefully close the connection so the server releases the
-        // backend process immediately.
-        let _ = conn.close().await;
+        // Best-effort throttled usage tracking (avoids writing on every hot request)
+        let _ = ApiKeyService::record_usage_throttled(conn, &api_key).await;
 
         Ok(ApiKeyAuth { api_key })
+    }
+}
+
+impl<S: ApiKeyVerifierState> FromRequestParts<S> for ApiKeyAuth {
+    type Rejection = ApiKeyError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let raw_key = extract_raw_key(parts).ok_or(ApiKeyError::Missing)?;
+        // Validate key format before opening a PostgreSQL connection so JWT Bearer
+        // requests and malformed values never incur a TCP + TLS + SCRAM handshake.
+        if !ApiKeyService::is_valid_key_format(&raw_key) {
+            return Err(ApiKeyError::Invalid);
+        }
+
+        let conn = wasi_pg_client::Connection::connect(state.db_config())
+            .await
+            .map_err(|_| ApiKeyError::Invalid)?;
+        let mut conn = Connection::from_pg_client(conn);
+
+        let result = Self::verify_on_connection(&mut conn, &raw_key).await;
+        let _ = conn.close().await;
+        result
     }
 }
 
@@ -137,12 +155,9 @@ pub fn extract_raw_key(parts: &Parts) -> Option<String> {
 
 /// Extract the raw API key string from a `HeaderMap`.
 ///
-/// This is the shared version used by both the extractor and the router.
-/// It only treats Bearer tokens without dots as API keys (JWTs contain dots).
-///
 /// Supports:
 /// - `X-API-Key: <key>`
-/// - `Authorization: Bearer <key>` (only if the token does not contain dots)
+/// - `Authorization: Bearer <key>` (only if the token matches the API key format, so JWTs stay on the JWT path)
 pub fn extract_raw_key_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
     // Check X-API-Key first
     if let Some(header) = headers.get("X-API-Key")
@@ -155,19 +170,19 @@ pub fn extract_raw_key_from_headers(headers: &axum::http::HeaderMap) -> Option<S
     }
 
     // Check Authorization: Bearer <key>
-    // Only treat as API key if the token does NOT contain dots (JWTs have dots)
+    // Only treat as API key if it matches the API key format (JWTs do not).
     if let Some(header) = headers.get(axum::http::header::AUTHORIZATION)
         && let Ok(auth_str) = header.to_str()
     {
         if let Some(token) = auth_str.strip_prefix("Bearer ") {
             let trimmed = token.trim();
-            if !trimmed.is_empty() && !trimmed.contains('.') {
+            if ApiKeyService::is_valid_key_format(trimmed) {
                 return Some(trimmed.to_string());
             }
         }
         if let Some(token) = auth_str.strip_prefix("bearer ") {
             let trimmed = token.trim();
-            if !trimmed.is_empty() && !trimmed.contains('.') {
+            if ApiKeyService::is_valid_key_format(trimmed) {
                 return Some(trimmed.to_string());
             }
         }
@@ -190,24 +205,24 @@ pub async fn verify_request_auth<S: oidc_core::traits::TokenService + Sync>(
     db_config: &wasi_pg_client::Config,
     token_service: &S,
 ) -> Result<ApiRouteAuth, StatusCode> {
-    // Try API key first
+    // Try API key first (check key format before connecting to Postgres)
     if let Some(raw_key) = extract_raw_key_from_headers(headers) {
+        if !ApiKeyService::is_valid_key_format(&raw_key) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
         let conn = wasi_pg_client::Connection::connect(db_config)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let mut conn = Connection::from_pg_client(conn);
 
-        let api_key = ApiKeyService::verify_key(&mut conn, &raw_key)
+        let auth = ApiKeyAuth::verify_on_connection(&mut conn, &raw_key)
             .await
             .map_err(|_| StatusCode::UNAUTHORIZED)?;
-
-        // Best-effort usage tracking
-        let _ = ApiKeyService::increment_usage(&mut conn, api_key.id).await;
 
         // Gracefully close the connection.
         let _ = conn.close().await;
 
-        return Ok(ApiRouteAuth::ApiKey(ApiKeyAuth { api_key }));
+        return Ok(ApiRouteAuth::ApiKey(auth));
     }
 
     // Try JWT Bearer token
@@ -321,6 +336,19 @@ mod tests {
             key, None,
             "JWT-like bearer tokens should stay on the JWT path"
         );
+    }
+
+    #[test]
+    fn extract_raw_key_from_headers_accepts_formatted_bearer_api_keys() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer oidc_prod.abcd1234.secretvalue"),
+        );
+
+        let key = extract_raw_key_from_headers(&headers);
+
+        assert_eq!(key.as_deref(), Some("oidc_prod.abcd1234.secretvalue"));
     }
 
     #[test]

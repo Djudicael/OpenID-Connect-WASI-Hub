@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    admin_or_forbidden, bad_request, conflict, connect, internal_error, not_found,
+    admin_or_forbidden, bad_request, conflict, connect_for_auth, internal_error, not_found,
     realm_or_forbidden, scoped_realm,
 };
 use crate::{middleware::admin_auth::AdminAuth, state::AppState};
@@ -69,7 +69,7 @@ pub async fn list(
         Ok(None) => return bad_request(),
         Err(error) => return error.into_response(),
     };
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -110,7 +110,7 @@ pub async fn create(
     if sp.encrypt_assertions && descriptor.encryption_certs.is_empty() {
         return invalid("Encryption is enabled but the metadata has no encryption certificate");
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -132,7 +132,7 @@ pub async fn update(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -201,7 +201,7 @@ pub async fn delete_client(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut c = match connect(&state).await {
+    let mut c = match connect_for_auth(&state, &auth).await {
         Ok(v) => v,
         Err(r) => return r,
     };

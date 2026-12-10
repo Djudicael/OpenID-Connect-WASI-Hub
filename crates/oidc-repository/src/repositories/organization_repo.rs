@@ -82,14 +82,33 @@ impl OrganizationRepo {
     }
 
     pub async fn count(&self, conn: &mut Connection, realm_id: Uuid) -> Result<i64, OidcError> {
-        let row = conn
-            .query_one_params(
-                "SELECT COUNT(*) FROM organizations WHERE realm_id = $1 AND deleted_at IS NULL",
-                &[&realm_id],
-            )
-            .await
-            .map_err(mapper::pg_err)?
-            .ok_or_else(|| OidcError::Internal("organization count returned no row".into()))?;
+        self.count_filtered(conn, realm_id, None).await
+    }
+
+    pub async fn count_filtered(
+        &self,
+        conn: &mut Connection,
+        realm_id: Uuid,
+        search: Option<&str>,
+    ) -> Result<i64, OidcError> {
+        let pattern = search.map(|value| format!("%{}%", escape_like(value)));
+        let row = match pattern.as_ref() {
+            Some(pattern) => conn
+                .query_one_params(
+                    "SELECT COUNT(*) FROM organizations WHERE realm_id = $1 AND deleted_at IS NULL AND (name ILIKE $2 ESCAPE '\\' OR alias ILIKE $2 ESCAPE '\\')",
+                    &[&realm_id, pattern],
+                )
+                .await
+                .map_err(mapper::pg_err)?,
+            None => conn
+                .query_one_params(
+                    "SELECT COUNT(*) FROM organizations WHERE realm_id = $1 AND deleted_at IS NULL",
+                    &[&realm_id],
+                )
+                .await
+                .map_err(mapper::pg_err)?,
+        }
+        .ok_or_else(|| OidcError::Internal("organization count returned no row".into()))?;
         mapper::i64_(&row, 0)
     }
 
@@ -419,7 +438,7 @@ impl OrganizationRepo {
             &[&organization_id, &user_id],
         ).await.map_err(mapper::pg_err)?.into_rows().iter().map(|row| mapper::string(row, 0)).collect::<Result<Vec<_>, _>>()?;
         let roles = conn.query_params(
-            "SELECT DISTINCT r.name FROM organization_groups og JOIN user_groups ug ON ug.group_id = og.group_id JOIN group_roles gr ON gr.group_id = og.group_id JOIN roles r ON r.id = gr.role_id AND r.deleted_at IS NULL WHERE og.organization_id = $1 AND ug.user_id = $2 ORDER BY r.name",
+            "SELECT DISTINCT r.name FROM organization_groups og JOIN groups g ON g.id = og.group_id AND g.deleted_at IS NULL JOIN user_groups ug ON ug.group_id = g.id JOIN group_roles gr ON gr.group_id = g.id JOIN roles r ON r.id = gr.role_id AND r.deleted_at IS NULL WHERE og.organization_id = $1 AND ug.user_id = $2 ORDER BY r.name",
             &[&organization_id, &user_id],
         ).await.map_err(mapper::pg_err)?.into_rows().iter().map(|row| mapper::string(row, 0)).collect::<Result<Vec<_>, _>>()?;
         Ok((groups, roles))

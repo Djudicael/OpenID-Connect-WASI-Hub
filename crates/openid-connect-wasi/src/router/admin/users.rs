@@ -21,8 +21,8 @@ use oidc_repository::repositories::user_role_repo::UserRoleRepo;
 
 use crate::middleware::admin_auth::AdminAuth;
 use crate::router::admin::{
-    admin_or_forbidden, bad_request, conflict, connect, internal_error, not_found,
-    realm_or_forbidden, scoped_realm,
+    admin_or_forbidden, bad_request, conflict, connect_for_auth, internal_error, not_found,
+    realm_or_forbidden, scoped_realm, validate_pagination,
 };
 use crate::state::AppState;
 
@@ -51,22 +51,20 @@ pub async fn list(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
+    let (limit, offset) = match validate_pagination(query.limit, query.offset) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let realm_id = match scoped_realm(&auth, query.realm_id) {
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
     let users = match UserRepo
-        .list(
-            &mut conn,
-            realm_id,
-            query.search.as_deref(),
-            query.limit,
-            query.offset,
-        )
+        .list(&mut conn, realm_id, query.search.as_deref(), limit, offset)
         .await
     {
         Ok(u) => u,
@@ -76,7 +74,7 @@ pub async fn list(
         }
     };
     let total = UserRepo
-        .count(&mut conn, realm_id)
+        .count_filtered(&mut conn, realm_id, query.search.as_deref())
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("failed to count users: {e}");
@@ -127,7 +125,7 @@ pub async fn get(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -178,7 +176,7 @@ pub async fn get_mfa(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -219,7 +217,7 @@ pub async fn get_required_actions(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -257,7 +255,7 @@ pub async fn replace_required_actions(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -304,7 +302,7 @@ pub async fn reset_mfa(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -409,7 +407,7 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
         )
             .into_response();
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -563,7 +561,7 @@ pub async fn update(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -661,7 +659,7 @@ pub async fn delete(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -684,7 +682,7 @@ pub async fn list_roles(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -729,7 +727,7 @@ pub async fn assign_role(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -785,7 +783,7 @@ pub async fn unassign_role(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -830,7 +828,7 @@ pub async fn list_groups(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -874,7 +872,7 @@ pub async fn assign_group(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -933,7 +931,7 @@ pub async fn unassign_group(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -988,7 +986,7 @@ pub async fn initiate_account_recovery(
         Ok(r) => r,
         Err(_) => AccountRecoveryRequest { creator_ip: None },
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1073,7 +1071,7 @@ pub async fn impersonate(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };

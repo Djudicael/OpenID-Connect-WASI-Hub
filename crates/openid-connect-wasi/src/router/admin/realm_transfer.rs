@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-use super::{admin_or_forbidden, connect, internal_error, realm_or_forbidden};
+use super::{admin_or_forbidden, connect_for_auth, internal_error, realm_or_forbidden};
 use crate::middleware::admin_auth::AdminAuth;
 use crate::state::AppState;
 
@@ -467,7 +467,7 @@ pub async fn export(
     if req.password.len() < MIN_PASSWORD_LEN {
         return request_error("Use an export password of at least 12 characters");
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -549,7 +549,7 @@ pub async fn import(
         Some(value) if !value.is_empty() => value.to_string(),
         _ => return request_error("The archive realm name is missing"),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(value) => value,
         Err(response) => return response,
     };

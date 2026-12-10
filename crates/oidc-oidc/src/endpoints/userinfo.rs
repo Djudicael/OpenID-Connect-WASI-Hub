@@ -42,6 +42,7 @@ pub async fn userinfo_handler(
     };
 
     // ── DPoP validation for sender-constrained tokens (RFC 9449) ──────────
+    let mut verified_dpop_proof = None;
     if let Some(ref cnf) = claims.cnf {
         // Token is DPoP-bound — the DPoP proof is required
         let jkt = cnf.get("jkt").and_then(|v| v.as_str()).unwrap_or("");
@@ -71,12 +72,21 @@ pub async fn userinfo_handler(
         if proof.jwk_thumbprint != jkt {
             return unauthorized_response(Some("DPoP proof key does not match token binding"));
         }
+        verified_dpop_proof = Some(proof);
     }
 
     let mut conn = match state.connect().await {
         Ok(c) => c,
         Err(_) => return internal_error_response(),
     };
+
+    if let Some(ref proof) = verified_dpop_proof
+        && crate::tokens::dpop::check_and_record_dpop_replay(&mut conn, proof)
+            .await
+            .is_err()
+    {
+        return unauthorized_response(Some("DPoP proof replay detected"));
+    }
 
     // Look up the session to get granted scopes
     let access_hash = oidc_core::utils::sha2_256_hex(&token);

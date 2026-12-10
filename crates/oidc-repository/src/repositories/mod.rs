@@ -9,6 +9,7 @@ pub mod ciba_repo;
 pub mod client_policy_repo;
 pub mod client_repo;
 pub mod device_code_repo;
+pub mod dpop_replay_repo;
 pub mod email_verification_token_repo;
 pub mod federated_identity_repo;
 pub mod group_repo;

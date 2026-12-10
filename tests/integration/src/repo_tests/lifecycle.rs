@@ -128,6 +128,7 @@ fn make_session(user_id: Uuid, realm_id: Uuid, client_id: Uuid, hash: &str) -> S
         offline_session: false,
         offline_max_expires_at: None,
         created_at: now,
+        auth_time: Some(now),
         last_used_at: None,
         token_family_id: None,
         previous_session_id: None,

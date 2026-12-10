@@ -332,6 +332,18 @@ fn apply_directory_values(user: &mut User, directory: &DirectoryUser) {
     user.updated_at = Timestamp::now();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn native_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 async fn gateway_post<T: for<'de> Deserialize<'de>>(
     state: &OidcState,
     provider: &UserFederationProvider,
@@ -345,7 +357,7 @@ async fn gateway_post<T: for<'de> Deserialize<'de>>(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let response = reqwest::Client::new()
+        let response = native_http_client()
             .post(url)
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {secret}"))

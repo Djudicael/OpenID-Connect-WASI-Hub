@@ -11,5 +11,6 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 axum = { workspace = true }
+futures-concurrency = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 wasip3 = { workspace = true }

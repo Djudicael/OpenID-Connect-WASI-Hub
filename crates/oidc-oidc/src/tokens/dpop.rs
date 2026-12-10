@@ -52,6 +52,10 @@ pub struct DpopClaims {
 pub struct DpopProof {
     /// SHA-256 thumbprint of the JWK (RFC 7638).
     pub jwk_thumbprint: String,
+    /// Unique identifier for the proof (for replay detection).
+    pub jti: String,
+    /// Issued-at timestamp (seconds since epoch).
+    pub iat: i64,
     /// HTTP method from the proof.
     pub htm: String,
     /// HTTP URI from the proof.
@@ -228,10 +232,35 @@ pub fn verify_dpop_proof(
 
     Ok(DpopProof {
         jwk_thumbprint,
+        jti: claims.jti,
+        iat: claims.iat,
         htm: claims.htm,
         htu: claims.htu,
         ath: claims.ath,
     })
+}
+
+/// Record a verified DPoP proof's `(jwk_thumbprint, jti)` in PostgreSQL and reject
+/// any replay within the proof's acceptance window (RFC 9449 §11.1).
+pub async fn check_and_record_dpop_replay(
+    conn: &mut oidc_repository::Connection,
+    proof: &DpopProof,
+) -> Result<(), OidcError> {
+    let jti_hash =
+        oidc_core::utils::sha2_256_hex(&format!("{}:{}", proof.jwk_thumbprint, proof.jti));
+    let expires_at = jiff::Timestamp::from_second(proof.iat + DPOP_TIME_WINDOW_SECS + 60)
+        .unwrap_or_else(|_| {
+            jiff::Timestamp::now() + jiff::SignedDuration::from_secs(DPOP_TIME_WINDOW_SECS + 60)
+        });
+    let fresh = oidc_repository::repositories::dpop_replay_repo::DpopReplayRepo
+        .record_once(conn, &jti_hash, expires_at)
+        .await?;
+    if !fresh {
+        return Err(OidcError::InvalidDPoPProof(
+            "DPoP proof replay detected (jti already used)".into(),
+        ));
+    }
+    Ok(())
 }
 
 // ────────────────────────────────────────────────────────────────────────────

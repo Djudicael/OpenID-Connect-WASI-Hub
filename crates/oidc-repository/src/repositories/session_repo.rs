@@ -12,7 +12,7 @@ const SESSION_COLUMNS: &str = r#"
     id, sid, user_id, realm_id, client_id, grant_type,
     access_token_hash, refresh_token_hash, id_token_jti,
     scope, revoked, expires_at, refresh_expires_at, offline_session, offline_max_expires_at,
-    created_at, last_used_at,
+    created_at, auth_time, last_used_at,
     token_family_id, previous_session_id, rotated_at, reused_at, family_revoked,
     authorization_details, resource, acr, amr
 "#;
@@ -55,9 +55,10 @@ impl SessionRepo {
                 id, sid, user_id, realm_id, client_id, grant_type,
                 access_token_hash, refresh_token_hash, id_token_jti,
                 scope, revoked, expires_at, refresh_expires_at, offline_session, offline_max_expires_at,
+                auth_time,
                 token_family_id, previous_session_id, rotated_at, reused_at, family_revoked,
                 authorization_details, resource, acr, amr
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
         "#;
         conn.execute_params(
             sql,
@@ -77,6 +78,7 @@ impl SessionRepo {
                 &mapper::ts(entity.refresh_expires_at),
                 &entity.offline_session,
                 &mapper::ts(entity.offline_max_expires_at),
+                &mapper::ts(entity.auth_time.unwrap_or(entity.created_at)),
                 &entity.token_family_id,
                 &entity.previous_session_id,
                 &mapper::ts(entity.rotated_at),
@@ -436,16 +438,17 @@ impl SessionRepo {
             offline_session: mapper::bool_(row, 13)?,
             offline_max_expires_at: mapper::opt_datetime(row, 14)?,
             created_at: mapper::datetime(row, 15)?,
-            last_used_at: mapper::opt_datetime(row, 16)?,
-            token_family_id: mapper::opt_uuid(row, 17)?,
-            previous_session_id: mapper::opt_uuid(row, 18)?,
-            rotated_at: mapper::opt_datetime(row, 19)?,
-            reused_at: mapper::opt_datetime(row, 20)?,
-            family_revoked: mapper::bool_(row, 21)?,
-            authorization_details: row.get::<serde_json::Value>(22).ok(),
-            resource: mapper::json_string_vec(row, 23)?,
-            acr: mapper::string(row, 24)?,
-            amr: mapper::json_string_vec(row, 25)?,
+            auth_time: mapper::opt_datetime(row, 16)?,
+            last_used_at: mapper::opt_datetime(row, 17)?,
+            token_family_id: mapper::opt_uuid(row, 18)?,
+            previous_session_id: mapper::opt_uuid(row, 19)?,
+            rotated_at: mapper::opt_datetime(row, 20)?,
+            reused_at: mapper::opt_datetime(row, 21)?,
+            family_revoked: mapper::bool_(row, 22)?,
+            authorization_details: row.get::<serde_json::Value>(23).ok(),
+            resource: mapper::json_string_vec(row, 24)?,
+            acr: mapper::string(row, 25)?,
+            amr: mapper::json_string_vec(row, 26)?,
         })
     }
 }

@@ -305,24 +305,37 @@ impl AuditEventRepo {
         mapper::i64_(&row, 0)
     }
 
-    /// Count recent failed login attempts for a user identified by email in a realm.
+    /// Count recent failed login attempts for a user identified by email or username in a realm.
     ///
-    /// This is used for brute-force protection: looks up the user by email
-    /// and counts `LOGIN_FAILURE` events within the last 5 minutes.
+    /// Counts `LOGIN_FAILURE` events in the realm within the last 5 minutes matching either:
+    /// - the resolved user's `actor_id` (lookup by case-insensitive email or username), or
+    /// - `details->>'identifier'` (case-insensitive), which also covers unknown identifiers
+    ///   and username-based login attempts.
     pub async fn count_recent_failures(
         &self,
         conn: &mut Connection,
-        email: &str,
+        identifier: &str,
         realm_id: Uuid,
     ) -> Result<i64, OidcError> {
+        let normalized = identifier.trim().to_ascii_lowercase();
         let sql = r#"
             SELECT COUNT(*) FROM audit_events
-            WHERE event_type = 'LOGIN_FAILURE'
-              AND actor_id = (SELECT id FROM users WHERE email = $1 AND realm_id = $2 LIMIT 1)
+            WHERE realm_id = $2
+              AND event_type = 'LOGIN_FAILURE'
               AND created_at > NOW() - INTERVAL '5 minutes'
+              AND (
+                  actor_id = (
+                      SELECT id FROM users
+                      WHERE realm_id = $2
+                        AND deleted_at IS NULL
+                        AND (LOWER(email) = $1 OR LOWER(username) = $1)
+                      LIMIT 1
+                  )
+                  OR LOWER(details->>'identifier') = $1
+              )
         "#;
         let result = conn
-            .query_one_params(sql, &[&email, &realm_id])
+            .query_one_params(sql, &[&normalized, &realm_id])
             .await
             .map_err(mapper::pg_err)?;
         match result {

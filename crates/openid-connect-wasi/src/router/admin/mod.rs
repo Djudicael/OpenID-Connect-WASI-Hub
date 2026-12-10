@@ -419,6 +419,26 @@ pub fn realm_or_forbidden(auth: &AdminAuth, realm_id: uuid::Uuid) -> Option<Resp
         .map(IntoResponse::into_response)
 }
 
+/// Maximum page size accepted by admin list endpoints.
+pub const MAX_PAGE_LIMIT: i64 = 100;
+
+/// Validate and clamp admin list pagination parameters.
+/// Returns `400 Bad Request` when `limit < 1` or `offset < 0`, and clamps
+/// `limit` to `MAX_PAGE_LIMIT` so oversized requests cannot exhaust memory.
+pub fn validate_pagination(limit: i64, offset: i64) -> Result<(i64, i64), Response> {
+    if limit < 1 || offset < 0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_request",
+                "error_description": "limit must be >= 1 and offset must be >= 0"
+            })),
+        )
+            .into_response());
+    }
+    Ok((limit.min(MAX_PAGE_LIMIT), offset))
+}
+
 pub async fn connect(state: &AppState) -> Result<Connection, Response> {
     match wasi_pg_client::Connection::connect(&state.db_config).await {
         Ok(c) => Ok(Connection::from_pg_client(c)),
@@ -431,6 +451,15 @@ pub async fn connect(state: &AppState) -> Result<Connection, Response> {
                 .into_response())
         }
     }
+}
+
+/// Reuse the PostgreSQL connection opened during `AdminAuth` extraction, or
+/// open a fresh one if no reusable connection is attached.
+pub async fn connect_for_auth(state: &AppState, auth: &AdminAuth) -> Result<Connection, Response> {
+    if let Some(conn) = auth.take_connection() {
+        return Ok(conn);
+    }
+    connect(state).await
 }
 
 #[cfg(test)]
@@ -446,6 +475,7 @@ mod tests {
             realm_id: Some(realm_id),
             permissions: vec!["admin".into()],
             route_authorized: true,
+            db_conn: None,
         };
         assert_eq!(scoped_realm(&auth, None).unwrap(), Some(realm_id));
         assert_eq!(scoped_realm(&auth, Some(realm_id)).unwrap(), Some(realm_id));
@@ -460,6 +490,27 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
             json!({"error": "forbidden"})
+        );
+    }
+
+    #[test]
+    fn validate_pagination_rejects_negative_and_clamps_large_limits() {
+        assert_eq!(validate_pagination(20, 0).unwrap(), (20, 0));
+        assert_eq!(
+            validate_pagination(10_000_000, 5).unwrap(),
+            (MAX_PAGE_LIMIT, 5)
+        );
+        assert_eq!(
+            validate_pagination(0, 0).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_pagination(-5, 0).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_pagination(20, -1).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
         );
     }
 }

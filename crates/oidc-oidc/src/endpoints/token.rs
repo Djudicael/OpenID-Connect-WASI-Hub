@@ -117,6 +117,8 @@ pub async fn token_handler_with_endpoint_uri(
 
         // At the token endpoint, no access_token exists yet, so ath is NOT required
         let proof = verify_dpop_proof(dpop_value, "POST", token_endpoint_uri, None, now)?;
+        let mut dpop_conn = state.connect().await?;
+        crate::tokens::dpop::check_and_record_dpop_replay(&mut dpop_conn, &proof).await?;
 
         Some(proof.jwk_thumbprint)
     } else {

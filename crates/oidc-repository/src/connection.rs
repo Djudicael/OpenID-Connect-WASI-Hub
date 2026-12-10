@@ -2,7 +2,7 @@
 
 use tracing::debug;
 use wasi_pg_client::ToSql;
-use wasi_pg_client::{PgError, QueryResult, Row};
+use wasi_pg_client::{PgError, QueryResult, Row, TransactionStatus};
 
 /// A database connection wrapper.
 /// Uses `wasi-pg-client` on both native (via tokio-transport) and WASM.
@@ -27,6 +27,11 @@ impl Connection {
     #[allow(dead_code)]
     pub(crate) fn inner_mut(&mut self) -> &mut wasi_pg_client::Connection {
         &mut self.inner
+    }
+
+    /// Return the current PostgreSQL wire-protocol transaction status.
+    pub fn transaction_status(&self) -> TransactionStatus {
+        self.inner.transaction_status()
     }
 
     /// Execute a simple query and return all rows.
@@ -82,8 +87,17 @@ impl Connection {
     }
 
     /// Commit the current transaction.
+    ///
+    /// Detects aborted transactions where PostgreSQL replies with a `ROLLBACK`
+    /// command tag instead of `COMMIT` (matching `wasi-pg-client` 0.4 semantics).
     pub async fn commit(&mut self) -> Result<(), PgError> {
-        self.inner.execute("COMMIT").await?;
+        let res = self.inner.execute("COMMIT").await?;
+        if res.command_tag().as_str().eq_ignore_ascii_case("ROLLBACK") {
+            return Err(PgError::InvalidState(
+                "transaction was in an aborted state and was rolled back instead of committed"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 

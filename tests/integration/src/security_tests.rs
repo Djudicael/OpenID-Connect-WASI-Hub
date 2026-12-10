@@ -810,14 +810,16 @@ async fn test_rate_limiting_on_login() {
     let mut saw_local_mode_header = false;
     let mut saw_retry_after_on_429 = false;
 
-    for i in 0..total_requests {
+    // Non-existent accounts intentionally run full Argon2id verification to
+    // prevent timing-based user enumeration, which in unoptimized debug builds
+    // can exceed the 60s window across 100 sequential requests. Send an
+    // incomplete payload so the request hits `/oidc/login` through the
+    // rate-limit middleware without burning 100+ debug Argon2id hashes.
+    for _ in 0..total_requests {
         let resp = app
             .client()
             .post(format!("{}/oidc/login", app.url()))
-            .json(&json!({
-                "email": format!("ratelimit-test-{i}@localhost"),
-                "password": "SomePassword1!",
-            }))
+            .json(&json!({}))
             .send()
             .await
             .expect("login request failed");

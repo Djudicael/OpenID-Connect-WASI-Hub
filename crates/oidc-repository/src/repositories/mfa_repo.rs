@@ -14,7 +14,7 @@ impl MfaRepo {
         user_id: Uuid,
     ) -> Result<Option<TotpCredential>, OidcError> {
         let row = conn.query_one_params(
-            "SELECT id,user_id,secret_encrypted,label,created_at,last_used_at FROM user_totp_credentials WHERE user_id=$1 FOR UPDATE",
+            "SELECT id,user_id,secret_encrypted,label,created_at,last_used_at,last_used_step FROM user_totp_credentials WHERE user_id=$1 FOR UPDATE",
             &[&user_id],
         ).await.map_err(mapper::pg_err)?;
         row.map(|r| {
@@ -25,6 +25,7 @@ impl MfaRepo {
                 label: mapper::string(&r, 3)?,
                 created_at: mapper::datetime(&r, 4)?,
                 last_used_at: mapper::opt_datetime(&r, 5)?,
+                last_used_step: mapper::opt_i64(&r, 6)?,
             })
         })
         .transpose()
@@ -36,16 +37,21 @@ impl MfaRepo {
         value: &TotpCredential,
     ) -> Result<(), OidcError> {
         conn.execute_params(
-            "INSERT INTO user_totp_credentials(id,user_id,secret_encrypted,label,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id) DO UPDATE SET secret_encrypted=EXCLUDED.secret_encrypted,label=EXCLUDED.label,created_at=EXCLUDED.created_at,last_used_at=NULL",
-            &[&value.id,&value.user_id,&value.secret_encrypted,&value.label,&mapper::ts(value.created_at)],
+            "INSERT INTO user_totp_credentials(id,user_id,secret_encrypted,label,created_at,last_used_step) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(user_id) DO UPDATE SET secret_encrypted=EXCLUDED.secret_encrypted,label=EXCLUDED.label,created_at=EXCLUDED.created_at,last_used_at=NULL,last_used_step=EXCLUDED.last_used_step",
+            &[&value.id,&value.user_id,&value.secret_encrypted,&value.label,&mapper::ts(value.created_at),&value.last_used_step],
         ).await.map_err(mapper::pg_err)?;
         Ok(())
     }
 
-    pub async fn touch_totp(&self, conn: &mut Connection, id: Uuid) -> Result<(), OidcError> {
+    pub async fn touch_totp(
+        &self,
+        conn: &mut Connection,
+        id: Uuid,
+        matched_step: i64,
+    ) -> Result<(), OidcError> {
         conn.execute_params(
-            "UPDATE user_totp_credentials SET last_used_at=NOW() WHERE id=$1",
-            &[&id],
+            "UPDATE user_totp_credentials SET last_used_at=NOW(), last_used_step=$2 WHERE id=$1",
+            &[&id, &matched_step],
         )
         .await
         .map_err(mapper::pg_err)?;
@@ -262,6 +268,25 @@ impl MfaRepo {
         .map_err(mapper::pg_err)?;
         Ok(())
     }
+
+    /// Count total failed MFA verification attempts across all ceremonies for a user
+    /// within the last 15 minutes (cross-ceremony brute-force protection).
+    pub async fn count_recent_failed_attempts(
+        &self,
+        conn: &mut Connection,
+        user_id: Uuid,
+    ) -> Result<i64, OidcError> {
+        let row = conn
+            .query_one_params(
+                "SELECT COALESCE(SUM(attempts), 0)::BIGINT FROM mfa_ceremonies WHERE user_id=$1 AND created_at > NOW() - INTERVAL '15 minutes'",
+                &[&user_id],
+            )
+            .await
+            .map_err(mapper::pg_err)?
+            .ok_or_else(|| OidcError::Internal("mfa attempt count returned no row".into()))?;
+        mapper::i64_(&row, 0)
+    }
+
     pub async fn use_ceremony(&self, conn: &mut Connection, id: Uuid) -> Result<(), OidcError> {
         conn.execute_params(
             "UPDATE mfa_ceremonies SET used_at=NOW() WHERE id=$1 AND used_at IS NULL",

@@ -40,6 +40,9 @@ pub struct Session {
     pub offline_max_expires_at: Option<jiff::Timestamp>,
     /// When the session was created.
     pub created_at: jiff::Timestamp,
+    /// When the end-user originally authenticated (preserved across refresh rotations).
+    #[serde(default)]
+    pub auth_time: Option<jiff::Timestamp>,
     /// When the session was last used.
     pub last_used_at: Option<jiff::Timestamp>,
     /// Token family ID for refresh token rotation.
@@ -76,6 +79,7 @@ impl std::fmt::Debug for Session {
             .field("revoked", &self.revoked)
             .field("family_revoked", &self.family_revoked)
             .field("expires_at", &self.expires_at)
+            .field("auth_time", &self.auth_time)
             .field("offline_session", &self.offline_session)
             .field("offline_max_expires_at", &self.offline_max_expires_at)
             .finish_non_exhaustive()

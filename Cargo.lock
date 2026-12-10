@@ -1794,12 +1794,15 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "getrandom 0.4.4",
+ "hex",
  "jiff",
  "oidc-core",
  "oidc-repository",
  "password-hash",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "thiserror",
  "tokio",
  "tracing",
@@ -1937,6 +1940,7 @@ name = "oidc-wasi-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-concurrency",
  "tower",
  "wasip3",
 ]
@@ -3319,7 +3323,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -3850,9 +3854,9 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasi-pg-client"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "416977995002509e18190b47a6775ff86720ff7f9f4faf685c91cae29e26f743"
+checksum = "7883361c39ab1c65264b74d391069f6a952729f68fce11f2e1b329a06d668f55"
 dependencies = [
  "bytes",
  "fallible-iterator",

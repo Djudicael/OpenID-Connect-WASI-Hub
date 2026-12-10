@@ -1,17 +1,18 @@
 //! Per-IP rate limiting middleware.
 //!
-//! Tracks request counts per IP in an in-memory `HashMap` protected by a
+//! Tracks request counts per IP in a bounded in-memory `HashMap` protected by a
 //! `std::sync::Mutex` (WASM-compatible — no background threads).
 //!
 //! This limiter is intentionally a **local safety net**, not a distributed
-//! production-abuse control by itself. For multi-instance or edge deployments,
-//! prefer gateway/CDN/global rate limiting and use `OIDC_RATE_LIMIT_MODE=proxy`
-//! to make that upstream layer the source of truth.
+//! production-abuse control by itself. For multi-instance, edge, or WASI
+//! deployments, prefer gateway/CDN/global rate limiting and use
+//! `OIDC_RATE_LIMIT_MODE=proxy` (the default on `wasm32`) to make that upstream
+//! layer the source of truth.
 //!
 //! Configuration via environment variables:
 //! - `OIDC_RATE_LIMIT_MAX`: max requests per window (default: 100)
 //! - `OIDC_RATE_LIMIT_WINDOW_SECS`: window duration in seconds (default: 60)
-//! - `OIDC_RATE_LIMIT_MODE`: `local` (default), `proxy` / `upstream`, or `off`
+//! - `OIDC_RATE_LIMIT_MODE`: `local` (native default), `proxy` / `upstream` (WASM default), or `off`
 //! - `OIDC_TRUST_PROXY_HEADERS`: trust sanitized proxy forwarding headers
 
 use axum::body::Body;
@@ -20,9 +21,12 @@ use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::Instant;
+
+/// Maximum number of distinct IP buckets kept in memory at any time.
+const MAX_BUCKETS: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RateLimitMode {
@@ -37,9 +41,21 @@ enum RateLimitMode {
 impl RateLimitMode {
     fn parse(value: Option<&str>) -> Self {
         match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("local") => Self::Local,
             Some("proxy") | Some("proxy-only") | Some("upstream") | Some("gateway") => Self::Proxy,
             Some("off") | Some("disabled") | Some("none") => Self::Disabled,
-            _ => Self::Local,
+            _ => Self::default_for_target(),
+        }
+    }
+
+    const fn default_for_target() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::Proxy
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::Local
         }
     }
 
@@ -64,6 +80,7 @@ pub struct RateLimiter {
     window_secs: u64,
     trust_proxy_headers: bool,
     mode: RateLimitMode,
+    max_buckets: usize,
 }
 
 #[derive(Debug)]
@@ -97,6 +114,31 @@ impl RateLimiter {
 
         let mode = RateLimitMode::parse(std::env::var("OIDC_RATE_LIMIT_MODE").ok().as_deref());
 
+        #[cfg(target_arch = "wasm32")]
+        if mode == RateLimitMode::Local && !trust_proxy_headers {
+            tracing::warn!(
+                "OIDC_RATE_LIMIT_MODE=local on wasm32 without OIDC_TRUST_PROXY_HEADERS=true: \
+                 peer socket addresses are unavailable on WASI, so all requests will share one \
+                 bucket unless an upstream proxy supplies forwarded IP headers or proxy mode is used"
+            );
+        }
+
+        Self::with_limits(
+            max_requests,
+            window_secs,
+            trust_proxy_headers,
+            mode,
+            MAX_BUCKETS,
+        )
+    }
+
+    fn with_limits(
+        max_requests: u32,
+        window_secs: u64,
+        trust_proxy_headers: bool,
+        mode: RateLimitMode,
+        max_buckets: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(RateLimiterInner {
                 buckets: HashMap::new(),
@@ -105,30 +147,55 @@ impl RateLimiter {
             window_secs,
             trust_proxy_headers,
             mode,
+            max_buckets: max_buckets.max(1),
         }
     }
 
     /// Check whether a request from the given IP should be allowed.
     /// Returns `Ok(remaining)` if allowed, `Err(())` if rate-limited.
     fn check(&self, ip: &str) -> Result<u32, ()> {
+        self.check_at(ip, Instant::now())
+    }
+
+    fn check_at(&self, ip: &str, now: Instant) -> Result<u32, ()> {
         let mut guard = self.inner.lock().map_err(|_| ())?;
-        let now = Instant::now();
 
-        let entry = guard.buckets.entry(ip.to_string()).or_insert((now, 0));
-
-        // If the window has expired, reset the bucket
-        if now.duration_since(entry.0).as_secs() >= self.window_secs {
-            *entry = (now, 1);
-            return Ok(self.max_requests.saturating_sub(1));
+        if let Some(entry) = guard.buckets.get_mut(ip) {
+            if now.duration_since(entry.0).as_secs() >= self.window_secs {
+                *entry = (now, 1);
+                return Ok(self.max_requests.saturating_sub(1));
+            }
+            entry.1 = entry.1.saturating_add(1);
+            return if entry.1 > self.max_requests {
+                Err(())
+            } else {
+                Ok(self.max_requests.saturating_sub(entry.1))
+            };
         }
 
-        // Within the window — increment the counter
-        entry.1 += 1;
+        // Before inserting a new IP bucket, evict expired entries when approaching capacity.
+        if guard.buckets.len() >= self.max_buckets {
+            guard
+                .buckets
+                .retain(|_, (start, _)| now.duration_since(*start).as_secs() < self.window_secs);
+        }
+        // If still at capacity after pruning expired buckets, evict the oldest bucket
+        // so memory stays strictly bounded even under distributed spoofed-IP traffic.
+        if guard.buckets.len() >= self.max_buckets
+            && let Some(oldest_key) = guard
+                .buckets
+                .iter()
+                .min_by_key(|(_, (start, _))| *start)
+                .map(|(k, _)| k.clone())
+        {
+            guard.buckets.remove(&oldest_key);
+        }
 
-        if entry.1 > self.max_requests {
+        guard.buckets.insert(ip.to_string(), (now, 1));
+        if self.max_requests == 0 {
             Err(())
         } else {
-            Ok(self.max_requests.saturating_sub(entry.1))
+            Ok(self.max_requests.saturating_sub(1))
         }
     }
 }
@@ -246,10 +313,15 @@ fn peer_addr(_request: &Request<Body>) -> Option<String> {
 
 fn forwarded_ip(headers: &axum::http::HeaderMap) -> Option<String> {
     let header = headers.get("forwarded")?.to_str().ok()?;
-    for segment in header.split(',') {
+    // Walk hops right-to-left so the IP appended by the closest trusted proxy wins
+    // over any client-supplied prefix.
+    for segment in header.rsplit(',') {
         for part in segment.split(';') {
             let part = part.trim();
-            let value = part.strip_prefix("for=")?.trim_matches('"');
+            if part.len() < 4 || !part[..4].eq_ignore_ascii_case("for=") {
+                continue;
+            }
+            let value = part[4..].trim().trim_matches('"');
             if let Some(ip) = normalize_forwarded_ip(value) {
                 return Some(ip);
             }
@@ -260,8 +332,14 @@ fn forwarded_ip(headers: &axum::http::HeaderMap) -> Option<String> {
 
 fn x_forwarded_for_ip(headers: &axum::http::HeaderMap) -> Option<String> {
     let header = headers.get("x-forwarded-for")?.to_str().ok()?;
-    let first = header.split(',').next()?.trim();
-    normalize_forwarded_ip(first)
+    // Use the rightmost valid IP because the trusted reverse proxy appends
+    // the real peer IP to the right of any client-controlled entries.
+    for candidate in header.rsplit(',') {
+        if let Some(ip) = normalize_forwarded_ip(candidate.trim()) {
+            return Some(ip);
+        }
+    }
+    None
 }
 
 fn x_real_ip(headers: &axum::http::HeaderMap) -> Option<String> {
@@ -270,21 +348,30 @@ fn x_real_ip(headers: &axum::http::HeaderMap) -> Option<String> {
 }
 
 fn normalize_forwarded_ip(value: &str) -> Option<String> {
-    if value.is_empty() || value.eq_ignore_ascii_case("unknown") {
+    let trimmed = value.trim().trim_matches('"');
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown") {
         return None;
     }
 
-    if let Some(stripped) = value.strip_prefix('[') {
+    if let Some(stripped) = trimmed.strip_prefix('[') {
         let end = stripped.find(']')?;
-        let ip = &stripped[..end];
+        let ip_part = &stripped[..end];
+        let rest = &stripped[end + 1..];
+        if !rest.is_empty() && !rest.starts_with(':') {
+            return None;
+        }
+        return ip_part.parse::<IpAddr>().ok().map(|ip| ip.to_string());
+    }
+
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
         return Some(ip.to_string());
     }
 
-    if let Ok(addr) = value.parse::<SocketAddr>() {
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
         return Some(addr.ip().to_string());
     }
 
-    Some(value.to_string())
+    None
 }
 
 #[cfg(test)]
@@ -292,6 +379,7 @@ mod tests {
     use super::*;
     use axum::extract::connect_info::ConnectInfo;
     use axum::http::Request as HttpRequest;
+    use std::time::Duration;
 
     #[test]
     fn extract_client_ip_uses_peer_addr_when_proxy_headers_untrusted() {
@@ -317,7 +405,7 @@ mod tests {
             .expect("request should build");
         request.headers_mut().insert(
             "forwarded",
-            HeaderValue::from_static("for=198.51.100.7:1234"),
+            HeaderValue::from_static("proto=https;for=198.51.100.7:1234;by=10.0.0.1"),
         );
         request.extensions_mut().insert(ConnectInfo(
             "127.0.0.1:8080".parse::<SocketAddr>().expect("socket addr"),
@@ -327,18 +415,78 @@ mod tests {
     }
 
     #[test]
-    fn normalize_forwarded_ip_handles_ipv6_brackets() {
+    fn x_forwarded_for_uses_rightmost_valid_ip() {
+        let mut request = HttpRequest::builder()
+            .uri("/")
+            .body(Body::empty())
+            .expect("request should build");
+        request.headers_mut().insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, spoofed-garbage, 198.51.100.42"),
+        );
+        assert_eq!(extract_client_ip(&request, true), "198.51.100.42");
+    }
+
+    #[test]
+    fn normalize_forwarded_ip_handles_ipv6_brackets_and_rejects_non_ips() {
         assert_eq!(
             normalize_forwarded_ip("[2001:db8::1]:443").as_deref(),
             Some("2001:db8::1")
         );
+        assert_eq!(normalize_forwarded_ip("not-an-ip"), None);
+        assert_eq!(normalize_forwarded_ip("fake-bucket-12345"), None);
+        assert_eq!(normalize_forwarded_ip("[not-ipv6]:443"), None);
     }
 
     #[test]
-    fn parse_rate_limit_mode_defaults_to_local() {
-        assert_eq!(RateLimitMode::parse(None), RateLimitMode::Local);
+    fn limiter_evicts_expired_and_caps_buckets() {
+        let limiter = RateLimiter::with_limits(5, 60, false, RateLimitMode::Local, 3);
+        let t0 = Instant::now();
+        assert!(limiter.check_at("198.51.100.1", t0).is_ok());
+        assert!(
+            limiter
+                .check_at("198.51.100.2", t0 + Duration::from_secs(1))
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .check_at("198.51.100.3", t0 + Duration::from_secs(2))
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .check_at("198.51.100.4", t0 + Duration::from_secs(3))
+                .is_ok()
+        );
+
+        {
+            let guard = limiter.inner.lock().expect("lock");
+            assert_eq!(guard.buckets.len(), 3);
+            assert!(!guard.buckets.contains_key("198.51.100.1"));
+        }
+
+        // After window expires, expired buckets are purged on next insertion.
+        assert!(
+            limiter
+                .check_at("198.51.100.5", t0 + Duration::from_secs(120))
+                .is_ok()
+        );
+        let guard = limiter.inner.lock().expect("lock");
+        assert_eq!(guard.buckets.len(), 1);
+        assert!(guard.buckets.contains_key("198.51.100.5"));
+    }
+
+    #[test]
+    fn parse_rate_limit_mode_defaults_to_target_mode() {
+        assert_eq!(
+            RateLimitMode::parse(None),
+            RateLimitMode::default_for_target()
+        );
         assert_eq!(RateLimitMode::parse(Some("local")), RateLimitMode::Local);
-        assert_eq!(RateLimitMode::parse(Some("unknown")), RateLimitMode::Local);
+        assert_eq!(
+            RateLimitMode::parse(Some("unknown")),
+            RateLimitMode::default_for_target()
+        );
     }
 
     #[test]

@@ -144,6 +144,21 @@ impl ApiKeyRepo {
         Ok(())
     }
 
+    /// Update usage telemetry only when the key has never been recorded or its
+    /// `last_used_at` timestamp is older than 60 seconds, avoiding a row write
+    /// and lock contention on every authenticated API request.
+    pub async fn record_usage_throttled(
+        &self,
+        conn: &mut Connection,
+        id: Uuid,
+    ) -> Result<(), OidcError> {
+        let sql = "UPDATE api_keys SET request_count = request_count + 1, last_used_at = NOW() WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '60 seconds')";
+        conn.execute_params(sql, &[&id])
+            .await
+            .map_err(mapper::pg_err)?;
+        Ok(())
+    }
+
     fn map_row(row: &wasi_pg_client::Row) -> Result<ApiKey, OidcError> {
         Ok(ApiKey {
             id: mapper::uuid(row, 0)?,

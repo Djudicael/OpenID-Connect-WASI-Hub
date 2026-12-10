@@ -473,7 +473,28 @@ async fn test_login_brute_force_protection() {
         .await
         .expect("login request failed");
 
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let body: Value = resp.json().await.expect("response should be JSON");
+    assert_eq!(body["error"], "access_denied");
+
+    // Even the correct password must be rejected while locked out
+    let locked_correct = app
+        .client()
+        .post(format!("{}/oidc/login", app.url()))
+        .json(&json!({
+            "email": fixtures::TEST_USER_EMAIL,
+            "password": fixtures::TEST_USER_PASSWORD,
+        }))
+        .send()
+        .await
+        .expect("login request failed");
+
+    assert_eq!(locked_correct.status(), StatusCode::FORBIDDEN);
+    let locked_body: Value = locked_correct
+        .json()
+        .await
+        .expect("response should be JSON");
+    assert_eq!(locked_body["error"], "access_denied");
 }
 
 // ===================================================================

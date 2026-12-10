@@ -31,11 +31,14 @@ impl RefreshTokenFlow {
     ) -> Result<Value, OidcError> {
         let refresh_hash = sha2_256_hex(refresh_token);
 
+        // Reuse a single database connection across both phases to avoid a
+        // redundant TCP + TLS + SCRAM handshake on every refresh.
+        let mut conn = state.connect().await?;
+
         // --- Phase 1: Check for replay / theft detection ---
         // This runs in its own transaction so that revocation changes are
         // committed even though we return an error.
         {
-            let mut conn = state.connect().await?;
             conn.begin().await.map_err(pg_err)?;
 
             let session = match SessionRepo
@@ -93,8 +96,6 @@ impl RefreshTokenFlow {
         }
 
         // --- Phase 2: Normal rotation ---
-        let mut conn = state.connect().await?;
-
         with_transaction!(conn, pg_err, {
             // Re-fetch the session (we verified above it's not revoked/rotated).
             let session = match SessionRepo
@@ -224,11 +225,12 @@ impl RefreshTokenFlow {
 
             let at_hash = oidc_core::utils::compute_at_hash(&access_token);
 
+            let original_auth_time = session.auth_time.unwrap_or(session.created_at);
             let id_token_extra = IdTokenExtraClaims {
                 custom_claims: mapped_claims.id_token,
                 additional_audiences: mapped_claims.id_audiences,
                 at_hash: Some(at_hash),
-                auth_time: Some(jiff::Timestamp::now().as_second()),
+                auth_time: Some(original_auth_time.as_second()),
                 sid: Some(sid.clone()),
                 email: Some(user.email.clone()),
                 email_verified: Some(user.email_verified),
@@ -285,6 +287,7 @@ impl RefreshTokenFlow {
                 offline_session: session.offline_session,
                 offline_max_expires_at: session.offline_max_expires_at,
                 created_at: now,
+                auth_time: Some(original_auth_time),
                 last_used_at: None,
                 token_family_id: session.token_family_id,
                 previous_session_id: Some(session.id),

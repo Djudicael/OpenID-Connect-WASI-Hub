@@ -1639,6 +1639,7 @@ async fn authorize_inner(
                 offline_session: false,
                 offline_max_expires_at: None,
                 created_at: jiff::Timestamp::now(),
+                auth_time: Some(jiff::Timestamp::now()),
                 last_used_at: None,
                 token_family_id: None,
                 previous_session_id: None,

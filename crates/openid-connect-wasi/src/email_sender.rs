@@ -2,6 +2,18 @@ use oidc_core::OidcError;
 use oidc_core::traits::{EmailMessage, EmailSender};
 use serde_json::json;
 
+#[cfg(not(target_arch = "wasm32"))]
+fn native_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// Transactional email sender backed by the Resend HTTP API.
 pub struct ResendEmailSender {
     api_key: String,
@@ -30,7 +42,7 @@ impl ResendEmailSender {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let response = reqwest::Client::new()
+            let response = native_http_client()
                 .post(&self.endpoint)
                 .bearer_auth(&self.api_key)
                 .header("Content-Type", "application/json")

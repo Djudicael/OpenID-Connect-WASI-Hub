@@ -17,11 +17,21 @@ const SECRET_BYTES: usize = 36;
 const PREFIX_LEN: usize = 8;
 /// Default grace period for rotated keys in hours.
 const ROTATION_GRACE_HOURS: i64 = 24;
+/// Minimum interval between `last_used_at` / `request_count` writes for hot API keys.
+const USAGE_UPDATE_INTERVAL_SECS: i64 = 60;
 
 /// Service for managing API keys.
 pub struct ApiKeyService;
 
 impl ApiKeyService {
+    /// Return `true` if `raw_key` matches the syntactic format `oidc_<env>.<8-char-prefix>.<secret>`.
+    ///
+    /// Callers can check this cheaply before opening a PostgreSQL connection so that
+    /// JWT bearer tokens or malformed values never trigger a database handshake.
+    pub fn is_valid_key_format(raw_key: &str) -> bool {
+        parse_key(raw_key).is_some()
+    }
+
     /// Generate a new API key.
     ///
     /// Returns the persisted `ApiKey` model and the **raw key string** (displayed only once).
@@ -71,7 +81,7 @@ impl ApiKeyService {
 
     /// Verify a raw API key against the database.
     ///
-    /// Parses the prefix, looks up the active key by prefix, and verifies the Argon2id hash.
+    /// Parses the prefix, looks up the active key by prefix, and verifies the stored secret hash.
     /// Rejects expired, revoked, or rotated keys past grace period.
     pub async fn verify_key(conn: &mut Connection, raw_key: &str) -> Result<ApiKey, OidcError> {
         let (prefix, _env, _secret_part) = parse_key(raw_key)
@@ -136,9 +146,24 @@ impl ApiKeyService {
         Ok((new_key, raw_key))
     }
 
-    /// Increment the usage counter for an API key.
+    /// Increment the usage counter for an API key unconditionally.
     pub async fn increment_usage(conn: &mut Connection, id: Uuid) -> Result<(), OidcError> {
         ApiKeyRepo.increment_count(conn, id).await
+    }
+
+    /// Record usage only if the key has not been updated within the throttle window,
+    /// avoiding a database write on every request for active API keys.
+    pub async fn record_usage_throttled(
+        conn: &mut Connection,
+        api_key: &ApiKey,
+    ) -> Result<(), OidcError> {
+        if let Some(last_used_at) = api_key.last_used_at
+            && Timestamp::now()
+                < last_used_at + SignedDuration::from_secs(USAGE_UPDATE_INTERVAL_SECS)
+        {
+            return Ok(());
+        }
+        ApiKeyRepo.record_usage_throttled(conn, api_key.id).await
     }
 }
 
@@ -151,7 +176,7 @@ fn parse_key(raw_key: &str) -> Option<(String, String, String)> {
     let env = parts.next()?.to_string();
     let prefix = parts.next()?.to_string();
     let secret = parts.next()?.to_string();
-    if prefix.len() != PREFIX_LEN {
+    if env.is_empty() || prefix.len() != PREFIX_LEN || secret.is_empty() {
         return None;
     }
     Some((prefix, env, secret))
@@ -189,5 +214,7 @@ mod tests {
     fn parse_key_rejects_missing_segments() {
         assert!(parse_key("oidc_prod.abcd1234").is_none());
         assert!(parse_key("wrongprefix.abcd1234.secret").is_none());
+        assert!(parse_key("oidc_.abcd1234.secret").is_none());
+        assert!(parse_key("oidc_prod.abcd1234.").is_none());
     }
 }

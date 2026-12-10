@@ -28,7 +28,35 @@ use crate::state::OidcState;
 
 const CEREMONY_MINUTES: i64 = 5;
 const MAX_ATTEMPTS: i32 = 5;
+const MAX_RECENT_MFA_ATTEMPTS: i64 = 10;
 const RECOVERY_CODE_COUNT: usize = 10;
+const RECOVERY_SHA256_PREFIX: &str = "sha256$";
+
+fn hash_recovery_code(code: &str) -> Result<String, OidcError> {
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).map_err(|e| OidcError::Internal(e.to_string()))?;
+    let salt_hex = hex::encode(salt);
+    let normalized = code.trim().to_uppercase();
+    let digest = sha2_256_hex(&format!("{salt_hex}:{normalized}"));
+    Ok(format!("{RECOVERY_SHA256_PREFIX}{salt_hex}${digest}"))
+}
+
+fn verify_recovery_code_hash(code: &str, stored_hash: &str) -> bool {
+    let normalized = code.trim().to_uppercase();
+    if let Some(rest) = stored_hash.strip_prefix(RECOVERY_SHA256_PREFIX) {
+        let Some((salt_hex, expected_hex)) = rest.split_once('$') else {
+            return false;
+        };
+        let actual_hex = sha2_256_hex(&format!("{salt_hex}:{normalized}"));
+        return actual_hex.len() == expected_hex.len()
+            && bool::from(actual_hex.as_bytes().ct_eq(expected_hex.as_bytes()));
+    }
+    if stored_hash.starts_with("$argon2") {
+        let hasher = Argon2idHasher::new();
+        return hasher.verify(&normalized, stored_hash).unwrap_or(false);
+    }
+    false
+}
 
 #[derive(Debug, Deserialize)]
 pub struct TotpFinishRequest {
@@ -115,6 +143,7 @@ fn totp_at(secret: &[u8], step: i64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
+#[cfg(test)]
 fn verify_totp(secret: &[u8], code: &str, now: i64) -> bool {
     if code.len() != 6 || !code.bytes().all(|c| c.is_ascii_digit()) {
         return false;
@@ -242,12 +271,11 @@ fn recovery_plaintext() -> Result<String, OidcError> {
 }
 
 async fn replace_recovery(conn: &mut Connection, user_id: Uuid) -> Result<Vec<String>, OidcError> {
-    let hasher = Argon2idHasher::new();
     let mut plain = Vec::with_capacity(RECOVERY_CODE_COUNT);
     let mut stored = Vec::with_capacity(RECOVERY_CODE_COUNT);
     for _ in 0..RECOVERY_CODE_COUNT {
         let code = recovery_plaintext()?;
-        let hash = hasher.hash(&code)?;
+        let hash = hash_recovery_code(&code)?;
         stored.push(RecoveryCode {
             id: generate_uuid_v7(),
             user_id,
@@ -333,12 +361,14 @@ pub async fn totp_finish_handler(
         .and_then(Value::as_str)
         .ok_or_else(|| OidcError::Internal("TOTP enrollment state is incomplete".into()))?;
     let secret = state.decrypt_sensitive_value(encrypted)?;
-    if !verify_totp(&secret, req.code.trim(), Timestamp::now().as_second()) {
+    let Some(matched_step) =
+        matching_totp_step(&secret, req.code.trim(), Timestamp::now().as_second())
+    else {
         MfaRepo.fail_ceremony(&mut conn, c.id).await?;
         return Err(OidcError::AuthenticationFailed(
             "Invalid authenticator code".into(),
         ));
-    }
+    };
     let value = TotpCredential {
         id: generate_uuid_v7(),
         user_id: user.id,
@@ -346,6 +376,7 @@ pub async fn totp_finish_handler(
         label: req.label.unwrap_or_else(|| "Authenticator app".into()),
         created_at: Timestamp::now(),
         last_used_at: None,
+        last_used_step: Some(matched_step),
     };
     MfaRepo.save_totp(&mut conn, &value).await?;
     MfaRepo.use_ceremony(&mut conn, c.id).await?;
@@ -485,6 +516,11 @@ pub async fn begin_login(
     realm_id: Uuid,
     client_id: Uuid,
 ) -> Result<LoginMfaChallenge, OidcError> {
+    if MfaRepo.count_recent_failed_attempts(conn, user_id).await? >= MAX_RECENT_MFA_ATTEMPTS {
+        return Err(OidcError::AuthorizationDenied(
+            "Too many failed MFA attempts. Please try again later.".into(),
+        ));
+    }
     let totp = MfaRepo.find_totp(conn, user_id).await?.is_some();
     let rows = MfaRepo.list_webauthn(conn, user_id).await?;
     let passkeys: Vec<PasskeyCredential> = rows
@@ -558,15 +594,25 @@ pub async fn verify_login(
             "MFA challenge does not match this login".into(),
         ));
     }
+    if MfaRepo.count_recent_failed_attempts(conn, user_id).await? >= MAX_RECENT_MFA_ATTEMPTS {
+        return Err(OidcError::AuthorizationDenied(
+            "Too many failed MFA attempts. Please try again later.".into(),
+        ));
+    }
     let verified = if let Some(code) = proof.totp_code.as_deref() {
         if let Some(totp) = MfaRepo.find_totp(conn, user_id).await? {
             let secret = state.decrypt_sensitive_value(&totp.secret_encrypted)?;
             let matched = matching_totp_step(&secret, code.trim(), Timestamp::now().as_second());
+            let last_step = totp
+                .last_used_step
+                .or_else(|| totp.last_used_at.map(|v| v.as_second() / 30));
             let replayed = matched
-                .zip(totp.last_used_at.map(|v| v.as_second() / 30))
+                .zip(last_step)
                 .is_some_and(|(candidate, last)| candidate <= last);
-            if matched.is_some() && !replayed {
-                MfaRepo.touch_totp(conn, totp.id).await?;
+            if let Some(matched_step) = matched
+                && !replayed
+            {
+                MfaRepo.touch_totp(conn, totp.id, matched_step).await?;
                 Some(vec!["pwd".into(), "otp".into(), "mfa".into()])
             } else {
                 None
@@ -575,13 +621,9 @@ pub async fn verify_login(
             None
         }
     } else if let Some(code) = proof.recovery_code.as_deref() {
-        let hasher = Argon2idHasher::new();
         let mut found = None;
         for stored in MfaRepo.available_recovery_codes(conn, user_id).await? {
-            if hasher
-                .verify(&code.trim().to_uppercase(), &stored.code_hash)
-                .unwrap_or(false)
-            {
+            if verify_recovery_code_hash(code, &stored.code_hash) {
                 found = Some(stored.id);
                 break;
             }

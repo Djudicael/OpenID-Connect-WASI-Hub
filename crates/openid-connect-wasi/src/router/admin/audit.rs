@@ -16,6 +16,7 @@ use oidc_repository::repositories::authorization_service_repo::AuthorizationServ
 use oidc_repository::repositories::ciba_repo::CibaRepo;
 use oidc_repository::repositories::client_repo::ClientRepo;
 use oidc_repository::repositories::device_code_repo::DeviceCodeRepo;
+use oidc_repository::repositories::dpop_replay_repo::DpopReplayRepo;
 use oidc_repository::repositories::email_verification_token_repo::EmailVerificationTokenRepo;
 use oidc_repository::repositories::group_repo::GroupRepo;
 use oidc_repository::repositories::group_role_repo::GroupRoleRepo;
@@ -33,8 +34,8 @@ use oidc_repository::repositories::user_repo::UserRepo;
 
 use crate::middleware::admin_auth::AdminAuth;
 use crate::router::admin::{
-    admin_or_forbidden, bad_request, conflict, connect, internal_error, not_found,
-    realm_or_forbidden, scoped_realm,
+    admin_or_forbidden, bad_request, conflict, connect_for_auth, internal_error, not_found,
+    realm_or_forbidden, scoped_realm, validate_pagination,
 };
 use crate::state::AppState;
 
@@ -57,7 +58,7 @@ pub async fn stats_handler(
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -127,11 +128,15 @@ pub async fn list_sessions(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
+    let (limit, offset) = match validate_pagination(query.limit, query.offset) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let realm_id = match scoped_realm(&auth, query.realm_id) {
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -141,8 +146,8 @@ pub async fn list_sessions(
             query.user_id,
             realm_id,
             query.revoked,
-            query.limit,
-            query.offset,
+            limit,
+            offset,
         )
         .await
     {
@@ -188,7 +193,7 @@ pub async fn revoke_session(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -239,7 +244,7 @@ pub async fn list(
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -263,11 +268,15 @@ pub async fn list(
             return internal_error();
         }
     };
+    let (limit, offset) = match validate_pagination(query.limit, query.offset) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let events = match AuditEventRepo
         .list_recent(
             &mut conn,
-            query.limit,
-            query.offset,
+            limit,
+            offset,
             oidc_repository::repositories::audit_event_repo::AuditEventFilter {
                 event_type: event_type_filter,
                 actor_id: actor_id_ref,
@@ -315,7 +324,7 @@ pub async fn list_scopes(
     if let Some(response) = realm_or_forbidden(&auth, query.realm_id) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -361,7 +370,7 @@ pub async fn create_scope(
     if let Some(response) = realm_or_forbidden(&auth, req.realm_id) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -402,7 +411,7 @@ pub async fn get_scope(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -443,7 +452,7 @@ pub async fn update_scope(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -481,7 +490,7 @@ pub async fn delete_scope(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -555,7 +564,7 @@ pub async fn list_protocol_mappers(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -602,7 +611,7 @@ pub async fn create_protocol_mapper(
                 .into_response();
         }
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -668,7 +677,7 @@ pub async fn update_protocol_mapper(
                 .into_response();
         }
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -727,7 +736,7 @@ pub async fn delete_protocol_mapper(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -762,7 +771,7 @@ pub async fn list_client_scopes(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -794,7 +803,7 @@ pub async fn assign_client_scope(
         Ok(req) => req,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -851,7 +860,7 @@ pub async fn unassign_client_scope(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -891,18 +900,16 @@ pub async fn list_roles(
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
+    let (limit, offset) = match validate_pagination(query.limit, query.offset) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let items = match RoleRepo
-        .list(
-            &mut conn,
-            realm_id,
-            query.search.as_deref(),
-            query.limit,
-            query.offset,
-        )
+        .list(&mut conn, realm_id, query.search.as_deref(), limit, offset)
         .await
     {
         Ok(r) => r,
@@ -912,7 +919,7 @@ pub async fn list_roles(
         }
     };
     let total = RoleRepo
-        .count(&mut conn, realm_id)
+        .count_filtered(&mut conn, realm_id, query.search.as_deref())
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("failed to count roles: {e}");
@@ -957,7 +964,7 @@ pub async fn create_role(State(state): State<AppState>, auth: AdminAuth, body: S
     if let Some(response) = realm_or_forbidden(&auth, req.realm_id) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1057,7 +1064,7 @@ pub async fn get_role(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1094,7 +1101,7 @@ pub async fn list_role_composites(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -1130,7 +1137,7 @@ pub async fn add_role_composite(
         Ok(value) => value,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -1171,7 +1178,7 @@ pub async fn remove_role_composite(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -1204,7 +1211,7 @@ pub async fn update_role(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1292,7 +1299,7 @@ pub async fn delete_role(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1359,18 +1366,16 @@ pub async fn list_groups(
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
+    let (limit, offset) = match validate_pagination(query.limit, query.offset) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let items = match GroupRepo
-        .list(
-            &mut conn,
-            realm_id,
-            query.search.as_deref(),
-            query.limit,
-            query.offset,
-        )
+        .list(&mut conn, realm_id, query.search.as_deref(), limit, offset)
         .await
     {
         Ok(g) => g,
@@ -1380,7 +1385,7 @@ pub async fn list_groups(
         }
     };
     let total = GroupRepo
-        .count(&mut conn, realm_id)
+        .count_filtered(&mut conn, realm_id, query.search.as_deref())
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("failed to count groups: {e}");
@@ -1426,7 +1431,7 @@ pub async fn create_group(
     if let Some(response) = realm_or_forbidden(&auth, req.realm_id) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1499,7 +1504,7 @@ pub async fn get_group(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1542,7 +1547,7 @@ pub async fn update_group(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1609,7 +1614,7 @@ pub async fn delete_group(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1662,7 +1667,7 @@ pub async fn list_group_roles(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1707,7 +1712,7 @@ pub async fn assign_role_to_group(
         Ok(r) => r,
         Err(_) => return bad_request(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1763,7 +1768,7 @@ pub async fn unassign_role_from_group(
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1804,7 +1809,7 @@ pub async fn cleanup_expired(State(state): State<AppState>, auth: AdminAuth) -> 
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1875,6 +1880,13 @@ pub async fn cleanup_expired(State(state): State<AppState>, auth: AdminAuth) -> 
         tracing::warn!("failed to cleanup expired SAML state: {e}");
         0
     });
+    let dpop_replays_deleted = DpopReplayRepo
+        .cleanup_expired(&mut conn)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("failed to cleanup expired DPoP replays: {e}");
+            0
+        });
     let audit = oidc_core::models::AuditEvent {
         id: generate_uuid_v7(),
         realm_id: None,
@@ -1898,6 +1910,7 @@ pub async fn cleanup_expired(State(state): State<AppState>, auth: AdminAuth) -> 
             "par_deleted": par_deleted,
             "authorization_grants_deleted": authorization_grants_deleted,
             "saml_entries_deleted": saml_entries_deleted,
+            "dpop_replays_deleted": dpop_replays_deleted,
         }),
         ip_address: None,
         user_agent: None,
@@ -1916,6 +1929,7 @@ pub async fn cleanup_expired(State(state): State<AppState>, auth: AdminAuth) -> 
         "auth_codes_deleted": auth_codes_deleted,
         "par_deleted": par_deleted,
         "authorization_grants_deleted": authorization_grants_deleted,
+        "dpop_replays_deleted": dpop_replays_deleted,
     }))
     .into_response()
 }
@@ -1924,7 +1938,7 @@ pub async fn reencrypt_legacy_secrets(State(state): State<AppState>, auth: Admin
     if let Some(r) = admin_or_forbidden(&auth) {
         return r;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -2137,6 +2151,10 @@ pub async fn reencrypt_legacy_secrets(State(state): State<AppState>, auth: Admin
             continue;
         }
         realm_signing_key_count += 1;
+    }
+
+    if realm_signing_key_count > 0 {
+        state.oidc_state().clear_realm_token_services();
     }
 
     let audit = oidc_core::models::AuditEvent {

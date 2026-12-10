@@ -4,13 +4,20 @@ use oidc_core::OidcError;
 use uuid::Uuid;
 use wasi_pg_client::PgError;
 use wasi_pg_client::Row;
+use wasi_pg_client::sqlstate;
 
 /// Convert a `PgError` into an `OidcError`.
-/// Detects unique constraint violations and maps them to `OidcError::Conflict`.
+/// Detects unique constraint violations via structured SQLSTATE (`23505`) and maps
+/// them to `OidcError::Conflict`.
 pub fn pg_err(e: PgError) -> OidcError {
+    if let PgError::Server(ref server_err) = e
+        && server_err.code == sqlstate::UNIQUE_VIOLATION
+    {
+        return OidcError::Conflict(e.to_string());
+    }
     let msg = e.to_string();
-    // PostgreSQL unique constraint violation error code is 23505
-    if msg.contains("23505")
+    // Fallback for non-Server error variants carrying PostgreSQL error text
+    if msg.contains(sqlstate::UNIQUE_VIOLATION)
         || msg.to_lowercase().contains("unique constraint")
         || msg.to_lowercase().contains("duplicate key")
     {
@@ -101,7 +108,7 @@ pub fn opt_pg_timestamp(ts: Option<jiff::Timestamp>) -> Option<jiff::Timestamp> 
 }
 
 /// Conversion trait for binding `jiff::Timestamp` or `Option<jiff::Timestamp>`
-/// values as `wasi-pg-client` 0.3+ parameters.
+/// values as `wasi-pg-client` 0.4 parameters.
 pub trait IntoPgTimestamp {
     type Output: wasi_pg_client::ToSql;
 

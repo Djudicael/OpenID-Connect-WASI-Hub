@@ -1002,6 +1002,7 @@ mod tests {
             offline_session: false,
             offline_max_expires_at: None,
             created_at: jiff::Timestamp::now(),
+            auth_time: Some(jiff::Timestamp::now()),
             last_used_at: None,
             token_family_id: Some(Uuid::now_v7()),
             previous_session_id: None,

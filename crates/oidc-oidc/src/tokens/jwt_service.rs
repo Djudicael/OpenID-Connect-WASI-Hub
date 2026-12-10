@@ -268,7 +268,7 @@ impl Clone for JwtTokenService {
             access_token_ttl_secs: self.access_token_ttl_secs,
             access_token_algorithm: self.access_token_algorithm,
             id_token_ttl_secs: self.id_token_ttl_secs,
-            clock: Arc::new(oidc_core::traits::clock::SystemClock),
+            clock: Arc::clone(&self.clock),
         }
     }
 }
@@ -287,7 +287,7 @@ impl JwtTokenService {
             access_token_ttl_secs: self.access_token_ttl_secs,
             access_token_algorithm: self.access_token_algorithm,
             id_token_ttl_secs: self.id_token_ttl_secs,
-            clock: Arc::new(oidc_core::traits::clock::SystemClock),
+            clock: Arc::clone(&self.clock),
         }
     }
 

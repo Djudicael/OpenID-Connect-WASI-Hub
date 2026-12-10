@@ -96,6 +96,7 @@ impl ClientCredentialsFlow {
                 offline_session: false,
                 offline_max_expires_at: None,
                 created_at: now,
+                auth_time: None,
                 last_used_at: None,
                 token_family_id: None,
                 previous_session_id: None,

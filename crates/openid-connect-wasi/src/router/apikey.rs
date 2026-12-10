@@ -9,7 +9,6 @@ use uuid::Uuid;
 
 use oidc_apikey::service::ApiKeyService;
 use oidc_core::models::audit_event::{ActorType, AuditEvent};
-use oidc_repository::Connection;
 use oidc_repository::repositories::api_key_repo::ApiKeyRepo;
 use oidc_repository::repositories::audit_event_repo::AuditEventRepo;
 
@@ -65,16 +64,9 @@ async fn list_keys(
         return response;
     }
 
-    let mut conn = match wasi_pg_client::Connection::connect(&state.db_config).await {
-        Ok(c) => Connection::from_pg_client(c),
-        Err(e) => {
-            tracing::error!("db connect error: {e}");
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(serde_json::json!({"error": "internal"})),
-            )
-                .into_response();
-        }
+    let mut conn = match crate::router::admin::connect_for_auth(&state, &auth).await {
+        Ok(c) => c,
+        Err(r) => return r,
     };
 
     let include_revoked = query.include_revoked.unwrap_or(false);
@@ -135,16 +127,9 @@ async fn create_key(State(state): State<AppState>, auth: AdminAuth, body: String
         return response;
     }
 
-    let mut conn = match wasi_pg_client::Connection::connect(&state.db_config).await {
-        Ok(c) => Connection::from_pg_client(c),
-        Err(e) => {
-            tracing::error!("db connect error: {e}");
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(serde_json::json!({"error": "internal"})),
-            )
-                .into_response();
-        }
+    let mut conn = match crate::router::admin::connect_for_auth(&state, &auth).await {
+        Ok(c) => c,
+        Err(r) => return r,
     };
 
     let (actor_id, actor_type) = auth_actor(&auth);
@@ -212,16 +197,9 @@ async fn get_key(
     axum::extract::Path(id): axum::extract::Path<Uuid>,
     auth: AdminAuth,
 ) -> Response {
-    let mut conn = match wasi_pg_client::Connection::connect(&state.db_config).await {
-        Ok(c) => Connection::from_pg_client(c),
-        Err(e) => {
-            tracing::error!("db connect error: {e}");
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(serde_json::json!({"error": "internal"})),
-            )
-                .into_response();
-        }
+    let mut conn = match crate::router::admin::connect_for_auth(&state, &auth).await {
+        Ok(c) => c,
+        Err(r) => return r,
     };
 
     let result = ApiKeyRepo.find_by_id(&mut conn, id).await;
@@ -277,16 +255,9 @@ async fn revoke_key(
     axum::extract::Path(id): axum::extract::Path<Uuid>,
     auth: AdminAuth,
 ) -> Response {
-    let mut conn = match wasi_pg_client::Connection::connect(&state.db_config).await {
-        Ok(c) => Connection::from_pg_client(c),
-        Err(e) => {
-            tracing::error!("db connect error: {e}");
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(serde_json::json!({"error": "internal"})),
-            )
-                .into_response();
-        }
+    let mut conn = match crate::router::admin::connect_for_auth(&state, &auth).await {
+        Ok(c) => c,
+        Err(r) => return r,
     };
 
     let existing_key = match ApiKeyRepo.find_by_id(&mut conn, id).await {
@@ -352,16 +323,9 @@ async fn rotate_key(
     axum::extract::Path(id): axum::extract::Path<Uuid>,
     auth: AdminAuth,
 ) -> Response {
-    let mut conn = match wasi_pg_client::Connection::connect(&state.db_config).await {
-        Ok(c) => Connection::from_pg_client(c),
-        Err(e) => {
-            tracing::error!("db connect error: {e}");
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(serde_json::json!({"error": "internal"})),
-            )
-                .into_response();
-        }
+    let mut conn = match crate::router::admin::connect_for_auth(&state, &auth).await {
+        Ok(c) => c,
+        Err(r) => return r,
     };
 
     let existing_key = match ApiKeyRepo.find_by_id(&mut conn, id).await {

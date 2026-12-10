@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::middleware::admin_auth::AdminAuth;
-use crate::router::admin::{admin_or_forbidden, connect, internal_error, not_found};
+use crate::router::admin::{admin_or_forbidden, connect_for_auth, internal_error, not_found};
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -103,7 +103,7 @@ pub async fn list_groups(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -125,7 +125,7 @@ pub async fn link_group(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -155,7 +155,7 @@ pub async fn unlink_group(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -196,7 +196,7 @@ pub async fn list(
     if !auth.is_global_admin() && auth.realm_id.is_some() && auth.realm_id != Some(query.realm_id) {
         return forbidden();
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -214,7 +214,10 @@ pub async fn list(
             Ok(items) => items,
             Err(error) => return repository_error("list organizations", error),
         };
-        let total = match OrganizationRepo.count(&mut conn, query.realm_id).await {
+        let total = match OrganizationRepo
+            .count_filtered(&mut conn, query.realm_id, query.search.as_deref())
+            .await
+        {
             Ok(total) => total,
             Err(error) => return repository_error("count organizations", error),
         };
@@ -253,7 +256,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<Uuid>, auth: Admi
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -293,7 +296,7 @@ pub async fn create(
     if let Err(error) = organization.validate() {
         return invalid(&error.to_string());
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -312,7 +315,7 @@ pub async fn update(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -366,7 +369,7 @@ pub async fn delete(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -390,7 +393,7 @@ pub async fn list_domains(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -431,7 +434,7 @@ pub async fn add_domain(
     if let Err(error) = domain.validate() {
         return invalid(&error.to_string());
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -455,7 +458,7 @@ pub async fn verify_domain(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -512,7 +515,7 @@ pub async fn delete_domain(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -537,7 +540,7 @@ pub async fn list_members(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -565,7 +568,7 @@ pub async fn add_member(
         kind: OrganizationMembershipKind::Unmanaged,
         joined_at: Timestamp::now(),
     };
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -595,7 +598,7 @@ pub async fn remove_member(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -621,7 +624,7 @@ pub async fn list_identity_providers(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -646,7 +649,7 @@ pub async fn link_identity_provider(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -687,7 +690,7 @@ pub async fn unlink_identity_provider(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -712,7 +715,7 @@ pub async fn list_invitations(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -743,7 +746,7 @@ pub async fn create_invitation(
     if !(1..=720).contains(&request.expires_in_hours) {
         return invalid("expires_in_hours must be between 1 and 720");
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };
@@ -821,7 +824,7 @@ pub async fn revoke_invitation(
     if let Some(response) = admin_or_forbidden(&auth) {
         return response;
     }
-    let mut conn = match connect(&state).await {
+    let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(conn) => conn,
         Err(response) => return response,
     };

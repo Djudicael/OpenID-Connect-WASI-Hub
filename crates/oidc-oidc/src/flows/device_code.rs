@@ -219,6 +219,7 @@ impl DeviceCodeFlow {
                 offline_session: false,
                 offline_max_expires_at: None,
                 created_at: now,
+                auth_time: Some(now),
                 last_used_at: None,
                 token_family_id: Some(token_family_id),
                 previous_session_id: None,

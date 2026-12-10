@@ -126,6 +126,42 @@ impl OidcState {
             .await
     }
 
+    /// Maximum number of `(realm_id, issuer)` entries held in the token-service cache.
+    const MAX_REALM_TOKEN_SERVICES_CACHE: usize = 256;
+
+    /// Invalidate all cached token services for a specific realm (e.g. on key rotation or deletion).
+    pub fn invalidate_realm_token_service(&self, realm_id: uuid::Uuid) {
+        if let Ok(mut cache) = self.realm_token_services.lock() {
+            cache.retain(|(cached_realm_id, _), _| *cached_realm_id != realm_id);
+        }
+    }
+
+    /// Clear all cached realm token services (e.g. after bulk secret re-encryption).
+    pub fn clear_realm_token_services(&self) {
+        if let Ok(mut cache) = self.realm_token_services.lock() {
+            cache.clear();
+        }
+    }
+
+    fn insert_cached_token_service(
+        &self,
+        cache_key: (uuid::Uuid, String),
+        svc: Arc<JwtTokenService>,
+    ) -> Result<(), oidc_core::OidcError> {
+        let mut cache = self
+            .realm_token_services
+            .lock()
+            .map_err(|e| oidc_core::OidcError::Internal(e.to_string()))?;
+        if !cache.contains_key(&cache_key)
+            && cache.len() >= Self::MAX_REALM_TOKEN_SERVICES_CACHE
+            && let Some(evict_key) = cache.keys().next().cloned()
+        {
+            cache.remove(&evict_key);
+        }
+        cache.insert(cache_key, svc);
+        Ok(())
+    }
+
     /// Get the token service for a specific realm using an explicit issuer.
     pub async fn token_service_for_realm_with_issuer(
         &self,
@@ -167,26 +203,15 @@ impl OidcState {
                     mldsa65_private_pem.as_deref(),
                     keys.ml_dsa_65_kid.as_deref(),
                 )?);
-                {
-                    let mut cache = self
-                        .realm_token_services
-                        .lock()
-                        .map_err(|e| oidc_core::OidcError::Internal(e.to_string()))?;
-                    cache.insert(cache_key, svc.clone());
-                }
+                self.insert_cached_token_service(cache_key, svc.clone())?;
                 Ok(svc)
             }
-            _ => {
+            Ok(None) => {
                 let svc = Arc::new(self.token_service.clone_with_issuer(issuer));
-                {
-                    let mut cache = self
-                        .realm_token_services
-                        .lock()
-                        .map_err(|e| oidc_core::OidcError::Internal(e.to_string()))?;
-                    cache.insert(cache_key, svc.clone());
-                }
+                self.insert_cached_token_service(cache_key, svc.clone())?;
                 Ok(svc)
             }
+            Err(error) => Err(error),
         }
     }
 
@@ -229,20 +254,22 @@ impl OidcState {
                 .await;
         }
 
+        let normalized_base = self.base_issuer.trim_end_matches('/');
+        let normalized_issuer = issuer.trim_end_matches('/');
+        if normalized_issuer != normalized_base {
+            return Err(oidc_core::OidcError::InvalidTokenSignature);
+        }
+
         if let Some(client_id) = client_id {
             let mut conn = self.connect().await?;
             if let Some(client) = ClientRepo.find_by_client_id(&mut conn, client_id).await? {
                 return self
-                    .token_service_for_realm_with_issuer(client.realm_id, issuer)
+                    .token_service_for_realm_with_issuer(client.realm_id, &self.base_issuer)
                     .await;
             }
         }
 
-        if issuer == self.base_issuer {
-            return Ok(self.token_service.clone());
-        }
-
-        Err(oidc_core::OidcError::InvalidTokenSignature)
+        Ok(self.token_service.clone())
     }
 
     async fn resolve_realm_id_from_issuer(
