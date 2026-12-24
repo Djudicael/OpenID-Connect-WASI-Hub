@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "integration-tests"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-admin-wasi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-apikey"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1798,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1828,7 +1828,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-dev"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "dotenvy",
@@ -1851,7 +1851,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-migrate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "tokio",
@@ -1862,7 +1862,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-oidc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-repository"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "jiff",
@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-wasi-http"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "futures-concurrency",
@@ -1933,7 +1933,7 @@ dependencies = [
 
 [[package]]
 name = "oidc-wasm-dev"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1964,7 +1964,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openid-connect-wasi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
