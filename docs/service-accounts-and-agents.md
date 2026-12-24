@@ -30,6 +30,13 @@ curl --fail-with-body \
 
 The response contains a bearer access token valid for 15 minutes and no refresh token. Request a new token when needed. The subject identifies the client, and UserInfo rejects this token because no person is involved.
 
+### Client authentication security and WASI performance
+
+- **Prefer auto-generated secrets or `private_key_jwt` (Ed25519):** Server-generated client secrets carry 256 bits of CSPRNG randomness (providing 128-bit post-quantum resistance against Grover's algorithm). They are stored as salted constant-time HMAC-SHA256 digests (`hmac-sha256-v1:<salt_hex>:<digest_hex>`), avoiding Argon2id CPU/memory stalls on high-throughput WASI token requests.
+- **Short manual secrets remain protected by Argon2id:** If an administrator supplies a manual `client_secret` shorter than 32 characters via `POST /api/clients` or `PUT /api/clients/{id}`, the Hub automatically hashes it with Argon2id (and logs a warning) so offline brute-force resistance is never weakened. Legacy `$argon2...` client hashes already stored in PostgreSQL continue to verify transparently; rotating the secret with a generated or >= 32-character value migrates the stored hash to `hmac-sha256-v1:`.
+- **Human user passwords always use Argon2id:** Fast client-secret verification applies only to machine `client_secret` values, never to end-user passwords.
+- **Zero-shared-secret option (`private_key_jwt`):** For production workloads, you can configure `token_endpoint_auth_method: "private_key_jwt"` with an Ed25519 (OKP) or RSA JWKS on the client so no shared secret is stored on the server.
+
 ## Agent acting independently
 
 Use the same Client Credentials pattern for an unattended software agent. Give each deployed agent or trust boundary a separate client ID so audit and revocation remain precise. Add a protocol mapper when a downstream API needs a stable agent type, deployment, or audience claim.

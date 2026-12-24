@@ -198,7 +198,7 @@ async fn authenticate_client_par(
 
     if let Some(ref hash) = client.client_secret_hash {
         let secret = client_secret.as_ref().ok_or(OidcError::InvalidClient)?;
-        if !state.hasher.verify(secret, hash)? {
+        if !oidc_core::traits::verify_client_secret(secret, hash, state.hasher.as_ref())? {
             return Err(OidcError::InvalidClient);
         }
     }

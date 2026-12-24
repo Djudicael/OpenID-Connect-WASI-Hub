@@ -75,7 +75,7 @@ impl RateLimitMode {
 /// Shared rate-limiter state.
 #[derive(Debug)]
 pub struct RateLimiter {
-    inner: Mutex<RateLimiterInner>,
+    inner: Option<Mutex<RateLimiterInner>>,
     max_requests: u32,
     window_secs: u64,
     trust_proxy_headers: bool,
@@ -92,6 +92,18 @@ struct RateLimiterInner {
 impl RateLimiter {
     /// Create a new rate limiter, reading config from env vars.
     pub fn from_env() -> Self {
+        let mode = RateLimitMode::parse(std::env::var("OIDC_RATE_LIMIT_MODE").ok().as_deref());
+        if !mode.enforces_in_process() {
+            return Self {
+                inner: None,
+                max_requests: 0,
+                window_secs: 0,
+                trust_proxy_headers: false,
+                mode,
+                max_buckets: 1,
+            };
+        }
+
         let max_requests = std::env::var("OIDC_RATE_LIMIT_MAX")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -112,10 +124,8 @@ impl RateLimiter {
             })
             .unwrap_or(false);
 
-        let mode = RateLimitMode::parse(std::env::var("OIDC_RATE_LIMIT_MODE").ok().as_deref());
-
         #[cfg(target_arch = "wasm32")]
-        if mode == RateLimitMode::Local && !trust_proxy_headers {
+        if !trust_proxy_headers {
             tracing::warn!(
                 "OIDC_RATE_LIMIT_MODE=local on wasm32 without OIDC_TRUST_PROXY_HEADERS=true: \
                  peer socket addresses are unavailable on WASI, so all requests will share one \
@@ -139,10 +149,13 @@ impl RateLimiter {
         mode: RateLimitMode,
         max_buckets: usize,
     ) -> Self {
-        Self {
-            inner: Mutex::new(RateLimiterInner {
+        let inner = mode.enforces_in_process().then(|| {
+            Mutex::new(RateLimiterInner {
                 buckets: HashMap::new(),
-            }),
+            })
+        });
+        Self {
+            inner,
             max_requests,
             window_secs,
             trust_proxy_headers,
@@ -158,7 +171,10 @@ impl RateLimiter {
     }
 
     fn check_at(&self, ip: &str, now: Instant) -> Result<u32, ()> {
-        let mut guard = self.inner.lock().map_err(|_| ())?;
+        let Some(inner) = self.inner.as_ref() else {
+            return Ok(self.max_requests);
+        };
+        let mut guard = inner.lock().map_err(|_| ())?;
 
         if let Some(entry) = guard.buckets.get_mut(ip) {
             if now.duration_since(entry.0).as_secs() >= self.window_secs {
@@ -203,22 +219,29 @@ impl RateLimiter {
 /// Axum middleware layer for rate limiting.
 pub async fn rate_limit_middleware(request: Request<Body>, next: Next) -> Response {
     // Try to get the rate limiter from extensions; if not present, skip limiting.
-    let limiter = match request.extensions().get::<std::sync::Arc<RateLimiter>>() {
-        Some(l) => l.clone(),
+    let mode_if_bypassed = match request.extensions().get::<std::sync::Arc<RateLimiter>>() {
+        Some(l) if !l.mode.enforces_in_process() => Some(l.mode),
+        Some(_) => None,
         None => {
             // No limiter configured — pass through
             return next.run(request).await;
         }
     };
 
-    if !limiter.mode.enforces_in_process() {
+    if let Some(mode) = mode_if_bypassed {
         let mut response = next.run(request).await;
         response.headers_mut().insert(
             HeaderName::from_static("x-oidc-rate-limit-mode"),
-            HeaderValue::from_static(limiter.mode.as_header_value()),
+            HeaderValue::from_static(mode.as_header_value()),
         );
         return response;
     }
+
+    let limiter = request
+        .extensions()
+        .get::<std::sync::Arc<RateLimiter>>()
+        .expect("limiter presence checked above")
+        .clone();
 
     // Extract the client IP from a trusted proxy header when configured,
     // otherwise fall back to the actual peer address if available.
@@ -460,7 +483,12 @@ mod tests {
         );
 
         {
-            let guard = limiter.inner.lock().expect("lock");
+            let guard = limiter
+                .inner
+                .as_ref()
+                .expect("local mode initializes buckets")
+                .lock()
+                .expect("lock");
             assert_eq!(guard.buckets.len(), 3);
             assert!(!guard.buckets.contains_key("198.51.100.1"));
         }
@@ -471,7 +499,12 @@ mod tests {
                 .check_at("198.51.100.5", t0 + Duration::from_secs(120))
                 .is_ok()
         );
-        let guard = limiter.inner.lock().expect("lock");
+        let guard = limiter
+            .inner
+            .as_ref()
+            .expect("local mode initializes buckets")
+            .lock()
+            .expect("lock");
         assert_eq!(guard.buckets.len(), 1);
         assert!(guard.buckets.contains_key("198.51.100.5"));
     }

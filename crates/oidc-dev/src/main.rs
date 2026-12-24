@@ -1204,8 +1204,7 @@ async fn seed_data(db_url: &str, proxy_port: u16) -> Result<()> {
             .is_none()
         {
             let id = oidc_core::utils::generate_uuid_v7();
-            let client_secret_hash = hasher
-                .hash("test-service-secret")
+            let client_secret_hash = oidc_core::traits::hash_client_secret("test-service-secret")
                 .map_err(|e| anyhow::anyhow!("hash failed: {e}"))?;
             let client = oidc_core::models::Client {
                 id,

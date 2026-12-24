@@ -32,9 +32,14 @@ pub async fn userinfo_handler(
         Err(()) => return unauthorized_response(None),
     };
 
+    let mut conn = match state.connect().await {
+        Ok(c) => c,
+        Err(_) => return internal_error_response(),
+    };
+
     // Verify the access token and extract full claims (including cnf for DPoP)
     let claims = match state
-        .verify_access_token_with_claims_any_issuer(&token)
+        .verify_access_token_with_claims_any_issuer_conn(&mut conn, &token)
         .await
     {
         Ok(c) => c,
@@ -74,11 +79,6 @@ pub async fn userinfo_handler(
         }
         verified_dpop_proof = Some(proof);
     }
-
-    let mut conn = match state.connect().await {
-        Ok(c) => c,
-        Err(_) => return internal_error_response(),
-    };
 
     if let Some(ref proof) = verified_dpop_proof
         && crate::tokens::dpop::check_and_record_dpop_replay(&mut conn, proof)

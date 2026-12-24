@@ -725,3 +725,399 @@ async fn test_custom_realm_certs_includes_mldsa65_akp_key() {
             && k["pub"].as_str().is_some_and(|s| !s.is_empty())
     }));
 }
+
+#[tokio::test]
+async fn test_realm_discovery_and_certs_http_caching() {
+    let app = TestApp::new().await;
+
+    for path in [
+        "/.well-known/openid-configuration",
+        "/realms/master/.well-known/openid-configuration",
+        "/oidc/jwks",
+        "/realms/master/protocol/openid-connect/certs",
+    ] {
+        let url = format!("{}{path}", app.url());
+        let resp = app
+            .client()
+            .get(&url)
+            .send()
+            .await
+            .expect("public metadata request failed");
+        assert_eq!(resp.status(), StatusCode::OK, "path={path}");
+
+        let cache_control = resp
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .expect("Cache-Control header must be present");
+        assert_eq!(cache_control, "public, max-age=300", "path={path}");
+
+        let etag = resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("ETag header must be present")
+            .to_string();
+        assert!(etag.starts_with('"') && etag.ends_with('"'));
+
+        let body: Value = resp.json().await.expect("response should be JSON");
+        if let Some(keys) = body.get("keys").and_then(|v| v.as_array()) {
+            for key in keys {
+                for private_field in ["d", "p", "q", "dp", "dq", "qi"] {
+                    assert!(
+                        key.get(private_field).is_none(),
+                        "JWKS must never expose private field '{private_field}'"
+                    );
+                }
+            }
+        }
+
+        // Conditional GET with matching ETag returns 304 Not Modified.
+        let cached_resp = app
+            .client()
+            .get(&url)
+            .header(reqwest::header::IF_NONE_MATCH, &etag)
+            .send()
+            .await
+            .expect("conditional GET failed");
+        assert_eq!(
+            cached_resp.status(),
+            StatusCode::NOT_MODIFIED,
+            "path={path} should return 304 on matching If-None-Match"
+        );
+        assert_eq!(
+            cached_resp
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok()),
+            Some(etag.as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_client_credentials_fast_hash_and_legacy_argon2_compat() {
+    use oidc_core::traits::Hasher;
+
+    let app = TestApp::new().await;
+
+    let admin_login = app
+        .client()
+        .post(format!("{}/oidc/login", app.url()))
+        .json(&json!({
+            "email": fixtures::TEST_USER_EMAIL,
+            "password": fixtures::TEST_USER_PASSWORD,
+        }))
+        .send()
+        .await
+        .expect("admin login failed");
+    assert_eq!(admin_login.status(), StatusCode::OK);
+    let admin_token = admin_login.json::<Value>().await.unwrap()["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Provision a confidential client via Admin API — must store fast `hmac-sha256-v1:` hash.
+    let create_resp = app
+        .client()
+        .post(format!("{}/api/clients", app.url()))
+        .header("authorization", format!("Bearer {admin_token}"))
+        .json(&json!({
+            "realm_id": app.master_realm_id(),
+            "client_id": "fast-hash-svc",
+            "client_type": "confidential",
+            "name": "Fast Hash Service",
+            "allowed_grant_types": ["client_credentials"],
+            "allowed_scopes": ["openid"],
+            "token_endpoint_auth_method": "client_secret_post",
+        }))
+        .send()
+        .await
+        .expect("create client failed");
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created: Value = create_resp.json().await.unwrap();
+    let client_uuid = created["id"].as_str().unwrap().to_string();
+    let client_secret = created["client_secret"].as_str().unwrap().to_string();
+
+    {
+        let mut conn = app.db_conn().await;
+        let row = conn
+            .query_one_params(
+                "SELECT client_secret_hash FROM clients WHERE client_id = $1",
+                &[&"fast-hash-svc"],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let stored_hash: String = row.get(0).unwrap();
+        assert!(
+            stored_hash.starts_with(oidc_core::traits::hasher::CLIENT_SECRET_HASH_PREFIX),
+            "expected fast versioned client secret hash, got: {stored_hash}"
+        );
+        let _ = conn.close().await;
+    }
+
+    // 1. Valid secret succeeds with fast hash.
+    let token_url = format!("{}/realms/master/protocol/openid-connect/token", app.url());
+    let ok_resp = app
+        .client()
+        .post(&token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "grant_type=client_credentials&client_id=fast-hash-svc&client_secret={}",
+            urlencoding::encode(&client_secret),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    // 2. Wrong secret is rejected.
+    let bad_resp = app
+        .client()
+        .post(&token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("grant_type=client_credentials&client_id=fast-hash-svc&client_secret=wrong-secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Legacy Argon2id hash in DB remains readable and verifiable.
+    let legacy_secret = "legacy-argon2-secret-value";
+    let legacy_hash = oidc_core::traits::hasher::Argon2idHasher::new()
+        .hash(legacy_secret)
+        .unwrap();
+    assert!(legacy_hash.starts_with("$argon2"));
+    {
+        let mut conn = app.db_conn().await;
+        conn.execute_params(
+            "UPDATE clients SET client_secret_hash = $1 WHERE client_id = $2",
+            &[&legacy_hash, &"fast-hash-svc"],
+        )
+        .await
+        .unwrap();
+        let _ = conn.close().await;
+    }
+    let legacy_resp = app
+        .client()
+        .post(&token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "grant_type=client_credentials&client_id=fast-hash-svc&client_secret={}",
+            urlencoding::encode(legacy_secret),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy_resp.status(), StatusCode::OK);
+
+    // 4. Updating with a short manual secret (< 32 chars) stays on Argon2id.
+    let short_manual_secret = "short-manual-secret";
+    let short_update_resp = app
+        .client()
+        .put(format!("{}/api/clients/{client_uuid}", app.url()))
+        .header("authorization", format!("Bearer {admin_token}"))
+        .json(&json!({ "client_secret": short_manual_secret }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(short_update_resp.status(), StatusCode::OK);
+    {
+        let mut conn = app.db_conn().await;
+        let row = conn
+            .query_one_params(
+                "SELECT client_secret_hash FROM clients WHERE client_id = $1",
+                &[&"fast-hash-svc"],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let stored_hash: String = row.get(0).unwrap();
+        assert!(
+            stored_hash.starts_with("$argon2"),
+            "short manual secrets must stay protected by Argon2id, got: {stored_hash}"
+        );
+        let _ = conn.close().await;
+    }
+
+    // 5. Updating client_secret with a >= 32-char high-entropy secret migrates to fast format.
+    let rotated_secret = "rotated-machine-secret-256-bit-high-entropy";
+    let update_resp = app
+        .client()
+        .put(format!("{}/api/clients/{client_uuid}", app.url()))
+        .header("authorization", format!("Bearer {admin_token}"))
+        .json(&json!({ "client_secret": rotated_secret }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update_resp.status(), StatusCode::OK);
+
+    {
+        let mut conn = app.db_conn().await;
+        let row = conn
+            .query_one_params(
+                "SELECT client_secret_hash FROM clients WHERE client_id = $1",
+                &[&"fast-hash-svc"],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let stored_hash: String = row.get(0).unwrap();
+        assert!(stored_hash.starts_with(oidc_core::traits::hasher::CLIENT_SECRET_HASH_PREFIX));
+        let _ = conn.close().await;
+    }
+
+    let rotated_resp = app
+        .client()
+        .post(&token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "grant_type=client_credentials&client_id=fast-hash-svc&client_secret={}",
+            urlencoding::encode(rotated_secret),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rotated_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_per_realm_token_endpoint_private_key_jwt_ed25519() {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    let app = TestApp::new().await;
+
+    let admin_login = app
+        .client()
+        .post(format!("{}/oidc/login", app.url()))
+        .json(&json!({
+            "email": fixtures::TEST_USER_EMAIL,
+            "password": fixtures::TEST_USER_PASSWORD,
+        }))
+        .send()
+        .await
+        .expect("admin login failed");
+    assert_eq!(admin_login.status(), StatusCode::OK);
+    let admin_token = admin_login.json::<Value>().await.unwrap()["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Generate an Ed25519 keypair for the service client.
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let verifying_key = signing_key.verifying_key();
+    let x_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(verifying_key.to_bytes());
+    let kid = "svc-ed25519-1";
+    let client_id = "ed25519-pkjwt-service";
+
+    let create_resp = app
+        .client()
+        .post(format!("{}/api/clients", app.url()))
+        .header("authorization", format!("Bearer {admin_token}"))
+        .json(&json!({
+            "realm_id": app.master_realm_id(),
+            "client_id": client_id,
+            "client_type": "confidential",
+            "name": "Ed25519 Private Key JWT Service",
+            "allowed_grant_types": ["client_credentials"],
+            "allowed_scopes": ["openid"],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "jwks": {
+                "keys": [{
+                    "kty": "OKP",
+                    "crv": "Ed25519",
+                    "alg": "EdDSA",
+                    "use": "sig",
+                    "kid": kid,
+                    "x": x_b64,
+                }]
+            }
+        }))
+        .send()
+        .await
+        .expect("create private_key_jwt client failed");
+    assert_eq!(create_resp.status(), StatusCode::OK);
+
+    let discovery: Value = app
+        .client()
+        .get(format!(
+            "{}/realms/master/.well-known/openid-configuration",
+            app.url()
+        ))
+        .send()
+        .await
+        .expect("discovery request failed")
+        .json()
+        .await
+        .unwrap();
+    let expected_aud = discovery["token_endpoint"]
+        .as_str()
+        .expect("token_endpoint in discovery")
+        .to_string();
+
+    let token_url = format!("{}/realms/master/protocol/openid-connect/token", app.url());
+    let now = jiff::Timestamp::now().as_second();
+
+    let header_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "alg": "EdDSA",
+            "typ": "JWT",
+            "kid": kid,
+        }))
+        .unwrap(),
+    );
+    let claims_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "iss": client_id,
+            "sub": client_id,
+            "aud": expected_aud,
+            "iat": now,
+            "exp": now + 60,
+            "jti": uuid::Uuid::new_v4().to_string(),
+        }))
+        .unwrap(),
+    );
+    let signing_input = format!("{header_b64}.{claims_b64}");
+    let sig = signing_key.sign(signing_input.as_bytes());
+    let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig.to_bytes());
+    let assertion = format!("{signing_input}.{sig_b64}");
+
+    let resp = app
+        .client()
+        .post(&token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "grant_type=client_credentials&client_assertion_type={}&client_assertion={}",
+            urlencoding::encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+            urlencoding::encode(&assertion),
+        ))
+        .send()
+        .await
+        .expect("private_key_jwt token request failed");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    let access_token = body["access_token"].as_str().expect("access_token present");
+    let claims = decode_jwt_payload(access_token);
+    assert!(
+        claims["iss"]
+            .as_str()
+            .is_some_and(|iss| iss.ends_with("/realms/master"))
+    );
+
+    // Tampered assertion must be rejected.
+    let bad_assertion = format!("{signing_input}.AAAA{}", &sig_b64[4..]);
+    let bad_resp = app
+        .client()
+        .post(&token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "grant_type=client_credentials&client_assertion_type={}&client_assertion={}",
+            urlencoding::encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+            urlencoding::encode(&bad_assertion),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+}

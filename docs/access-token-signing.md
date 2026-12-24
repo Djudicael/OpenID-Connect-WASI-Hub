@@ -50,9 +50,13 @@ signature is valid. See [client scopes and protocol mappers](client-scopes-and-p
 
 Realm discovery is at `/realms/agents/.well-known/openid-configuration` and
 publishes `/realms/agents/protocol/openid-connect/certs` and the corresponding
-token endpoint. Resource servers should discover these URLs from the configured
-issuer, cache public keys with bounded freshness and support overlapping keys
-during rotation. Private signing keys and client secrets remain server-side.
+token endpoint. Both discovery and JWKS endpoints emit `Cache-Control: public, max-age=300`
+and a strong `ETag` (with `304 Not Modified` support). Resource servers should
+discover these URLs from the configured issuer, cache public keys with bounded
+freshness and support overlapping keys during rotation. Private signing keys and
+client secrets remain server-side; signing PEMs are parsed lazily on first use
+so cold-start WASI instances only parse the key algorithm actually needed by the
+request.
 
 The Rust token service also exposes `with_access_token_algorithm(Algorithm)`
 for explicit composition and tests. Its clone and issuer-override paths retain

@@ -10,7 +10,7 @@ use rsa::traits::PublicKeyParts;
 use rsa::{PrivateKey, PublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 // ---------------------------------------------------------------------------
 // aud serde helper — serializes as a string when single value, array otherwise
@@ -240,14 +240,103 @@ pub struct Jwks {
     pub keys: Vec<Jwk>,
 }
 
+#[derive(Clone)]
+struct LazyRsaKey {
+    pem: Arc<str>,
+    parsed: Arc<OnceLock<PrivateKey>>,
+}
+
+impl LazyRsaKey {
+    fn from_pem(pem: impl Into<Arc<str>>) -> Self {
+        Self {
+            pem: pem.into(),
+            parsed: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn get(&self) -> Result<&PrivateKey, OidcError> {
+        if let Some(key) = self.parsed.get() {
+            return Ok(key);
+        }
+        use rsa::pkcs1::DecodeRsaPrivateKey;
+        let key = PrivateKey::from_pkcs1_pem(&self.pem)
+            .map_err(|e| OidcError::Internal(format!("invalid RSA PEM: {e}")))?;
+        Ok(self.parsed.get_or_init(|| key))
+    }
+}
+
+#[derive(Clone)]
+struct LazyEdKey {
+    pem: Arc<str>,
+    parsed: Arc<OnceLock<SigningKey>>,
+}
+
+impl LazyEdKey {
+    fn from_pem(pem: impl Into<Arc<str>>) -> Self {
+        Self {
+            pem: pem.into(),
+            parsed: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn get(&self) -> Result<&SigningKey, OidcError> {
+        if let Some(key) = self.parsed.get() {
+            return Ok(key);
+        }
+        use pkcs8::DecodePrivateKey;
+        let key = SigningKey::from_pkcs8_pem(&self.pem)
+            .map_err(|e| OidcError::Internal(format!("invalid Ed25519 PEM: {e}")))?;
+        Ok(self.parsed.get_or_init(|| key))
+    }
+}
+
+#[derive(Clone)]
+struct LazyMlDsa65Key {
+    pem: Arc<str>,
+    parsed: Arc<OnceLock<ml_dsa::SigningKey<ml_dsa::MlDsa65>>>,
+}
+
+impl LazyMlDsa65Key {
+    fn from_pem(pem: impl Into<Arc<str>>) -> Self {
+        Self {
+            pem: pem.into(),
+            parsed: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn from_parsed(key: ml_dsa::SigningKey<ml_dsa::MlDsa65>) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(key);
+        Self {
+            pem: Arc::from(""),
+            parsed: Arc::new(cell),
+        }
+    }
+
+    fn get(&self) -> Result<&ml_dsa::SigningKey<ml_dsa::MlDsa65>, OidcError> {
+        if let Some(key) = self.parsed.get() {
+            return Ok(key);
+        }
+        use pkcs8::DecodePrivateKey;
+        let key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_pem(&self.pem)
+            .map_err(|e| OidcError::Internal(format!("invalid ML-DSA-65 PEM: {e}")))?;
+        Ok(self.parsed.get_or_init(|| key))
+    }
+}
+
 /// Pure-Rust JWT token service using RS256, EdDSA, and opt-in ML-DSA-65 (WASM-compatible).
+///
+/// Signing keys are parsed lazily on first use (`OnceLock`) so cold-start
+/// requests that do not sign with a given algorithm (such as `/health`,
+/// `/.well-known/openid-configuration`, `/certs`, or EdDSA-only `/token` calls)
+/// avoid RSA-2048 / ML-DSA-65 PEM parsing overhead.
 pub struct JwtTokenService {
     issuer: String,
-    rsa_private_key: PrivateKey,
+    rsa_private_key: LazyRsaKey,
     rsa_kid: String,
-    ed_signing_key: SigningKey,
+    ed_signing_key: LazyEdKey,
     ed_kid: String,
-    mldsa65_signing_key: Option<ml_dsa::SigningKey<ml_dsa::MlDsa65>>,
+    mldsa65_signing_key: Option<LazyMlDsa65Key>,
     mldsa65_kid: Option<String>,
     access_token_ttl_secs: i64,
     access_token_algorithm: Algorithm,
@@ -328,9 +417,9 @@ impl JwtTokenService {
         ed_pem: Option<String>,
     ) -> Result<Self, OidcError> {
         let issuer = issuer.into();
-        let (rsa_private_key, rsa_kid) = load_rsa_key(rsa_pem.as_deref())?;
-        let (ed_signing_key, ed_kid) = load_ed25519_key(ed_pem.as_deref())?;
-        let (mldsa65_signing_key, mldsa65_kid) = load_optional_mldsa65_key(None)?;
+        let (rsa_private_key, rsa_kid) = load_rsa_key_lazy(rsa_pem.as_deref())?;
+        let (ed_signing_key, ed_kid) = load_ed25519_key_lazy(ed_pem.as_deref())?;
+        let (mldsa65_signing_key, mldsa65_kid) = load_optional_mldsa65_key_lazy(None)?;
         let access_token_algorithm = configured_access_token_algorithm()?;
         if access_token_algorithm == Algorithm::MlDsa65 && mldsa65_signing_key.is_none() {
             return Err(OidcError::Internal(
@@ -356,9 +445,9 @@ impl JwtTokenService {
     /// Create a new token service with a custom clock (for testing).
     pub fn with_clock(issuer: impl Into<String>, clock: Arc<dyn Clock>) -> Result<Self, OidcError> {
         let issuer = issuer.into();
-        let (rsa_private_key, rsa_kid) = load_rsa_key(None)?;
-        let (ed_signing_key, ed_kid) = load_ed25519_key(None)?;
-        let (mldsa65_signing_key, mldsa65_kid) = load_optional_mldsa65_key(None)?;
+        let (rsa_private_key, rsa_kid) = load_rsa_key_lazy(None)?;
+        let (ed_signing_key, ed_kid) = load_ed25519_key_lazy(None)?;
+        let (mldsa65_signing_key, mldsa65_kid) = load_optional_mldsa65_key_lazy(None)?;
 
         Ok(Self {
             issuer,
@@ -406,21 +495,13 @@ impl JwtTokenService {
         mldsa65_kid: Option<&str>,
     ) -> Result<Self, OidcError> {
         let issuer = issuer.into();
-
-        use rsa::pkcs1::DecodeRsaPrivateKey;
-        let rsa_private_key = PrivateKey::from_pkcs1_pem(rsa_private_pem)
-            .map_err(|e| OidcError::Internal(format!("invalid RSA PEM: {e}")))?;
-
-        use pkcs8::DecodePrivateKey;
-        let ed_signing_key = SigningKey::from_pkcs8_pem(ed25519_private_pem)
-            .map_err(|e| OidcError::Internal(format!("invalid Ed25519 PEM: {e}")))?;
+        let rsa_private_key = LazyRsaKey::from_pem(rsa_private_pem);
+        let ed_signing_key = LazyEdKey::from_pem(ed25519_private_pem);
 
         let (mldsa65_signing_key, mldsa65_kid) = match mldsa65_private_pem {
             Some(pem) => {
-                let key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_pem(pem)
-                    .map_err(|e| OidcError::Internal(format!("invalid ML-DSA-65 PEM: {e}")))?;
                 let kid = mldsa65_kid.unwrap_or("mldsa65-key-1").to_string();
-                (Some(key), Some(kid))
+                (Some(LazyMlDsa65Key::from_pem(pem)), Some(kid))
             }
             None => (None, None),
         };
@@ -449,7 +530,7 @@ impl JwtTokenService {
         use pkcs8::DecodePrivateKey;
         let key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_pem(mldsa65_private_pem)
             .map_err(|e| OidcError::Internal(format!("invalid ML-DSA-65 PEM: {e}")))?;
-        self.mldsa65_signing_key = Some(key);
+        self.mldsa65_signing_key = Some(LazyMlDsa65Key::from_parsed(key));
         self.mldsa65_kid = Some(mldsa65_kid.into());
         Ok(self)
     }
@@ -520,7 +601,7 @@ impl JwtTokenService {
 
     /// Build a JWKS document from the public keys (RSA + Ed25519 + optional ML-DSA-65).
     pub fn jwks(&self) -> Result<Jwks, OidcError> {
-        let public_key = PublicKey::from(&self.rsa_private_key);
+        let public_key = PublicKey::from(self.rsa_private_key.get()?);
 
         let n = b64_encode(&public_key.n_bytes());
         let e = b64_encode(&public_key.e_bytes());
@@ -534,7 +615,7 @@ impl JwtTokenService {
             e,
         };
 
-        let verifying_key = self.ed_signing_key.verifying_key();
+        let verifying_key = self.ed_signing_key.get()?.verifying_key();
         let x = b64_encode(&verifying_key.to_bytes());
 
         let ed_jwk = Jwk::Okp {
@@ -548,7 +629,7 @@ impl JwtTokenService {
 
         let mut keys = vec![rsa_jwk, ed_jwk];
         if let (Some(mldsa_key), Some(mldsa_kid)) = (&self.mldsa65_signing_key, &self.mldsa65_kid) {
-            let pub_b64 = b64_encode(mldsa_key.verifying_key().encode().as_slice());
+            let pub_b64 = b64_encode(mldsa_key.get()?.verifying_key().encode().as_slice());
             keys.push(Jwk::Akp {
                 kty: "AKP".to_string(),
                 kid: mldsa_kid.clone(),
@@ -628,7 +709,7 @@ impl JwtTokenService {
         use rsa::pkcs1v15::SigningKey;
         use rsa::signature::{SignatureEncoding, Signer};
 
-        let signing_key = SigningKey::<Sha256>::new(self.rsa_private_key.clone());
+        let signing_key = SigningKey::<Sha256>::new(self.rsa_private_key.get()?.clone());
         let signature = signing_key
             .try_sign(data)
             .map_err(|e| OidcError::Internal(format!("rsa sign failed: {e}")))?;
@@ -666,7 +747,7 @@ impl JwtTokenService {
     /// Sign data with Ed25519 (EdDSA) — raw bytes in, raw 64-byte signature out.
     fn sign_eddsa_raw(&self, data: &[u8]) -> Result<Vec<u8>, OidcError> {
         use ed25519_dalek::Signer;
-        let signature = self.ed_signing_key.sign(data);
+        let signature = self.ed_signing_key.get()?.sign(data);
         Ok(signature.to_vec())
     }
 
@@ -675,7 +756,8 @@ impl JwtTokenService {
         let key = self
             .mldsa65_signing_key
             .as_ref()
-            .ok_or_else(|| OidcError::Internal("ML-DSA-65 signing key is not configured".into()))?;
+            .ok_or_else(|| OidcError::Internal("ML-DSA-65 signing key is not configured".into()))?
+            .get()?;
         let sig = key
             .try_sign(data)
             .map_err(|_| OidcError::Internal("ML-DSA-65 sign failed".into()))?;
@@ -731,7 +813,7 @@ impl JwtTokenService {
         use rsa::pkcs1v15::{Signature, VerifyingKey};
         use rsa::signature::Verifier;
 
-        let public_key = PublicKey::from(&self.rsa_private_key);
+        let public_key = PublicKey::from(self.rsa_private_key.get()?);
         let verifying_key = VerifyingKey::<Sha256>::new(public_key);
 
         let sig = Signature::try_from(signature)
@@ -749,7 +831,7 @@ impl JwtTokenService {
         let sig = Signature::try_from(signature)
             .map_err(|e| OidcError::Internal(format!("invalid eddsa signature: {e}")))?;
 
-        let verifying_key = self.ed_signing_key.verifying_key();
+        let verifying_key = self.ed_signing_key.get()?.verifying_key();
         verifying_key
             .verify(data, &sig)
             .map_err(|_| OidcError::InvalidTokenSignature)
@@ -760,7 +842,8 @@ impl JwtTokenService {
         let key = self
             .mldsa65_signing_key
             .as_ref()
-            .ok_or(OidcError::InvalidTokenSignature)?;
+            .ok_or(OidcError::InvalidTokenSignature)?
+            .get()?;
         let encoded: ml_dsa::EncodedSignature<ml_dsa::MlDsa65> = signature
             .try_into()
             .map_err(|_| OidcError::InvalidTokenSignature)?;
@@ -1196,7 +1279,7 @@ fn configured_access_token_algorithm() -> Result<Algorithm, OidcError> {
     }
 }
 
-fn load_rsa_key(pem_override: Option<&str>) -> Result<(PrivateKey, String), OidcError> {
+fn load_rsa_key_lazy(pem_override: Option<&str>) -> Result<(LazyRsaKey, String), OidcError> {
     let pem = match pem_override {
         Some(p) => p.to_string(),
         None => std::env::var("OIDC_SIGNING_KEY").map_err(|_| {
@@ -1207,15 +1290,12 @@ fn load_rsa_key(pem_override: Option<&str>) -> Result<(PrivateKey, String), Oidc
             )
         })?,
     };
-    use rsa::pkcs1::DecodeRsaPrivateKey;
-    let key = PrivateKey::from_pkcs1_pem(&pem)
-        .map_err(|e| OidcError::Internal(format!("invalid OIDC_SIGNING_KEY PEM: {e}")))?;
     let kid = std::env::var("OIDC_SIGNING_KID").unwrap_or_else(|_| "key-1".to_string());
-    Ok((key, kid))
+    Ok((LazyRsaKey::from_pem(pem), kid))
 }
 
-/// Load the Ed25519 private key from `OIDC_ED25519_KEY` env var (PKCS8 PEM).
-fn load_ed25519_key(pem_override: Option<&str>) -> Result<(SigningKey, String), OidcError> {
+/// Load the Ed25519 private key from `OIDC_ED25519_KEY` env var (PKCS8 PEM) lazily.
+fn load_ed25519_key_lazy(pem_override: Option<&str>) -> Result<(LazyEdKey, String), OidcError> {
     let pem = match pem_override {
         Some(p) => p.to_string(),
         None => std::env::var("OIDC_ED25519_KEY").map_err(|_| {
@@ -1226,17 +1306,14 @@ fn load_ed25519_key(pem_override: Option<&str>) -> Result<(SigningKey, String), 
             )
         })?,
     };
-    use pkcs8::DecodePrivateKey;
-    let signing_key = SigningKey::from_pkcs8_pem(&pem)
-        .map_err(|e| OidcError::Internal(format!("invalid OIDC_ED25519_KEY PEM: {e}")))?;
     let kid = std::env::var("OIDC_ED25519_KID").unwrap_or_else(|_| "ed-key-1".to_string());
-    Ok((signing_key, kid))
+    Ok((LazyEdKey::from_pem(pem), kid))
 }
 
-/// Load an optional opt-in ML-DSA-65 private key from `OIDC_MLDSA65_KEY` env var (PKCS#8 PEM).
-fn load_optional_mldsa65_key(
+/// Load an optional opt-in ML-DSA-65 private key from `OIDC_MLDSA65_KEY` env var (PKCS#8 PEM) lazily.
+fn load_optional_mldsa65_key_lazy(
     pem_override: Option<&str>,
-) -> Result<(Option<ml_dsa::SigningKey<ml_dsa::MlDsa65>>, Option<String>), OidcError> {
+) -> Result<(Option<LazyMlDsa65Key>, Option<String>), OidcError> {
     let pem = match pem_override {
         Some(p) => Some(p.to_string()),
         None => match std::env::var("OIDC_MLDSA65_KEY") {
@@ -1247,11 +1324,8 @@ fn load_optional_mldsa65_key(
     let Some(pem) = pem else {
         return Ok((None, None));
     };
-    use pkcs8::DecodePrivateKey;
-    let signing_key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_pem(&pem)
-        .map_err(|e| OidcError::Internal(format!("invalid OIDC_MLDSA65_KEY PEM: {e}")))?;
     let kid = std::env::var("OIDC_MLDSA65_KID").unwrap_or_else(|_| "mldsa65-key-1".to_string());
-    Ok((Some(signing_key), Some(kid)))
+    Ok((Some(LazyMlDsa65Key::from_pem(pem)), Some(kid)))
 }
 
 #[async_trait::async_trait]
@@ -2690,5 +2764,44 @@ mod tests {
         let bad_payload = b64_encode(br#"{"sub":"attacker"}"#);
         let tampered = format!("{}.{bad_payload}.{}", parts[0], parts[2]);
         assert!(service.verify_access_token(&tampered).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lazy_key_parsing_skips_rsa_when_signing_eddsa() {
+        let realm_keys = crate::tokens::keygen::generate_realm_keys(uuid::Uuid::new_v4())
+            .expect("test key generation should succeed");
+
+        // Supply an intentionally unparseable RSA PEM alongside a valid Ed25519 PEM.
+        // If RSA were parsed eagerly on construction or during EdDSA signing, this would fail.
+        let service = JwtTokenService::from_pems(
+            "https://issuer.example/realms/master",
+            "NOT-A-VALID-RSA-PEM",
+            "rsa-unused",
+            &realm_keys.ed25519_private_pem,
+            &realm_keys.ed25519_kid,
+        )
+        .expect("lazy construction must not parse unused PEMs")
+        .with_access_token_algorithm(Algorithm::EdDSA);
+
+        let token = service
+            .issue_access_token(
+                "svc-client",
+                "svc-client",
+                &["openid".into()],
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("EdDSA signing must not touch the RSA key");
+
+        let sub = service
+            .verify_access_token(&token)
+            .await
+            .expect("EdDSA verification must not touch the RSA key");
+        assert_eq!(sub, "svc-client");
+
+        // Explicitly requesting RS256 / JWKS triggers RSA parsing and surfaces the error.
+        assert!(service.jwks().is_err());
     }
 }

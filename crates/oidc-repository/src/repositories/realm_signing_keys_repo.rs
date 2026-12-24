@@ -4,10 +4,65 @@ use oidc_core::OidcError;
 use oidc_core::models::RealmSigningKeys;
 use uuid::Uuid;
 
+/// Public-only signing key components for a realm (used by JWKS endpoints).
+#[derive(Debug, Clone)]
+pub struct RealmPublicSigningKeys {
+    pub rsa_kid: String,
+    pub rsa_public_n: String,
+    pub rsa_public_e: String,
+    pub ed25519_kid: String,
+    pub ed25519_public_x: String,
+    pub ml_dsa_65_kid: Option<String>,
+    pub ml_dsa_65_public_key: Option<String>,
+}
+
 /// PostgreSQL implementation of the RealmSigningKeys repository.
 pub struct RealmSigningKeysRepo;
 
 impl RealmSigningKeysRepo {
+    /// Look up a realm's public signing keys by realm name in a single SQL query.
+    ///
+    /// Returns:
+    /// - `Ok(None)` if no active realm with `realm_name` exists.
+    /// - `Ok(Some(None))` if the realm exists but has no custom signing keys.
+    /// - `Ok(Some(Some(keys)))` if the realm and its public keys exist.
+    pub async fn find_public_by_realm_name(
+        &self,
+        conn: &mut Connection,
+        realm_name: &str,
+    ) -> Result<Option<Option<RealmPublicSigningKeys>>, OidcError> {
+        let sql = r#"
+            SELECT r.id,
+                   k.rsa_kid, k.rsa_public_n, k.rsa_public_e,
+                   k.ed25519_kid, k.ed25519_public_x,
+                   k.ml_dsa_65_kid, k.ml_dsa_65_public_key
+            FROM realms r
+            LEFT JOIN realm_signing_keys k ON k.realm_id = r.id
+            WHERE r.name = $1 AND r.deleted_at IS NULL
+        "#;
+        let Some(row) = conn
+            .query_one_params(sql, &[&realm_name])
+            .await
+            .map_err(mapper::pg_err)?
+        else {
+            return Ok(None);
+        };
+
+        let Some(rsa_kid) = mapper::opt_string(&row, 1)? else {
+            return Ok(Some(None));
+        };
+
+        Ok(Some(Some(RealmPublicSigningKeys {
+            rsa_kid,
+            rsa_public_n: mapper::string(&row, 2)?,
+            rsa_public_e: mapper::string(&row, 3)?,
+            ed25519_kid: mapper::string(&row, 4)?,
+            ed25519_public_x: mapper::string(&row, 5)?,
+            ml_dsa_65_kid: mapper::opt_string(&row, 6)?,
+            ml_dsa_65_public_key: mapper::opt_string(&row, 7)?,
+        })))
+    }
+
     /// Find signing keys for a realm by its ID.
     pub async fn find_by_realm_id(
         &self,

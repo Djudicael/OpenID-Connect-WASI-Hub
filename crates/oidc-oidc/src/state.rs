@@ -126,6 +126,16 @@ impl OidcState {
             .await
     }
 
+    /// Get the token service for a specific realm using an existing database connection.
+    pub async fn token_service_for_realm_with_conn(
+        &self,
+        conn: &mut Connection,
+        realm_id: uuid::Uuid,
+    ) -> Result<Arc<JwtTokenService>, oidc_core::OidcError> {
+        self.token_service_for_realm_with_issuer_conn(conn, realm_id, &self.issuer)
+            .await
+    }
+
     /// Maximum number of `(realm_id, issuer)` entries held in the token-service cache.
     const MAX_REALM_TOKEN_SERVICES_CACHE: usize = 256;
 
@@ -169,7 +179,6 @@ impl OidcState {
         issuer: &str,
     ) -> Result<Arc<JwtTokenService>, oidc_core::OidcError> {
         let cache_key = (realm_id, issuer.to_string());
-
         {
             let cache = self
                 .realm_token_services
@@ -181,8 +190,33 @@ impl OidcState {
         }
 
         let mut conn = self.connect().await?;
+        self.token_service_for_realm_with_issuer_conn(&mut conn, realm_id, issuer)
+            .await
+    }
+
+    /// Get the token service for a specific realm using an explicit issuer and
+    /// an existing database connection (avoids opening a redundant TCP+SCRAM
+    /// connection within the same request).
+    pub async fn token_service_for_realm_with_issuer_conn(
+        &self,
+        conn: &mut Connection,
+        realm_id: uuid::Uuid,
+        issuer: &str,
+    ) -> Result<Arc<JwtTokenService>, oidc_core::OidcError> {
+        let cache_key = (realm_id, issuer.to_string());
+
+        {
+            let cache = self
+                .realm_token_services
+                .lock()
+                .map_err(|e| oidc_core::OidcError::Internal(e.to_string()))?;
+            if let Some(svc) = cache.get(&cache_key) {
+                return Ok(svc.clone());
+            }
+        }
+
         match oidc_repository::repositories::realm_signing_keys_repo::RealmSigningKeysRepo
-            .find_by_realm_id(&mut conn, realm_id)
+            .find_by_realm_id(conn, realm_id)
             .await
         {
             Ok(Some(keys)) => {
@@ -229,6 +263,22 @@ impl OidcState {
         token_service.verify_access_token_with_claims(token).await
     }
 
+    /// Verify an access token using an existing database connection, avoiding
+    /// extra TCP+SCRAM handshakes when the caller already holds a connection.
+    pub async fn verify_access_token_with_claims_any_issuer_conn(
+        &self,
+        conn: &mut Connection,
+        token: &str,
+    ) -> Result<oidc_core::traits::token_service::VerifiedAccessToken, oidc_core::OidcError> {
+        let claims: crate::tokens::jwt_service::AccessTokenClaims =
+            Self::decode_jwt_payload_unverified(token)?;
+        let client_id = Self::client_id_from_aud(&claims.aud);
+        let token_service = self
+            .token_service_for_token_context_conn(conn, &claims.iss, client_id.as_deref())
+            .await?;
+        token_service.verify_access_token_with_claims(token).await
+    }
+
     /// Verify an ID token while honoring either global or realm-scoped issuers.
     pub async fn verify_id_token_any_issuer(
         &self,
@@ -248,9 +298,20 @@ impl OidcState {
         issuer: &str,
         client_id: Option<&str>,
     ) -> Result<Arc<JwtTokenService>, oidc_core::OidcError> {
-        if let Some(realm_id) = self.resolve_realm_id_from_issuer(issuer).await? {
+        let mut conn = self.connect().await?;
+        self.token_service_for_token_context_conn(&mut conn, issuer, client_id)
+            .await
+    }
+
+    async fn token_service_for_token_context_conn(
+        &self,
+        conn: &mut Connection,
+        issuer: &str,
+        client_id: Option<&str>,
+    ) -> Result<Arc<JwtTokenService>, oidc_core::OidcError> {
+        if let Some(realm_id) = self.resolve_realm_id_from_issuer_conn(conn, issuer).await? {
             return self
-                .token_service_for_realm_with_issuer(realm_id, issuer)
+                .token_service_for_realm_with_issuer_conn(conn, realm_id, issuer)
                 .await;
         }
 
@@ -260,20 +321,20 @@ impl OidcState {
             return Err(oidc_core::OidcError::InvalidTokenSignature);
         }
 
-        if let Some(client_id) = client_id {
-            let mut conn = self.connect().await?;
-            if let Some(client) = ClientRepo.find_by_client_id(&mut conn, client_id).await? {
-                return self
-                    .token_service_for_realm_with_issuer(client.realm_id, &self.base_issuer)
-                    .await;
-            }
+        if let Some(client_id) = client_id
+            && let Some(client) = ClientRepo.find_by_client_id(conn, client_id).await?
+        {
+            return self
+                .token_service_for_realm_with_issuer_conn(conn, client.realm_id, &self.base_issuer)
+                .await;
         }
 
         Ok(self.token_service.clone())
     }
 
-    async fn resolve_realm_id_from_issuer(
+    async fn resolve_realm_id_from_issuer_conn(
         &self,
+        conn: &mut Connection,
         issuer: &str,
     ) -> Result<Option<uuid::Uuid>, oidc_core::OidcError> {
         let normalized_base = self.base_issuer.trim_end_matches('/');
@@ -291,9 +352,8 @@ impl OidcState {
             return Err(oidc_core::OidcError::InvalidTokenSignature);
         }
 
-        let mut conn = self.connect().await?;
         let realm = RealmRepo
-            .find_by_name(&mut conn, realm_name)
+            .find_by_name(conn, realm_name)
             .await?
             .ok_or(oidc_core::OidcError::InvalidTokenSignature)?;
         Ok(Some(realm.id))

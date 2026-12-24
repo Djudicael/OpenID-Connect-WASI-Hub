@@ -29,11 +29,28 @@ impl RefreshTokenFlow {
         authenticated_client_id: uuid::Uuid,
         dpop_jkt: Option<&str>,
     ) -> Result<Value, OidcError> {
-        let refresh_hash = sha2_256_hex(refresh_token);
-
         // Reuse a single database connection across both phases to avoid a
         // redundant TCP + TLS + SCRAM handshake on every refresh.
         let mut conn = state.connect().await?;
+        Self::execute_with_conn(
+            state,
+            &mut conn,
+            refresh_token,
+            authenticated_client_id,
+            dpop_jkt,
+        )
+        .await
+    }
+
+    /// Execute the refresh token flow reusing an existing database connection.
+    pub async fn execute_with_conn(
+        state: &OidcState,
+        conn: &mut oidc_repository::Connection,
+        refresh_token: &str,
+        authenticated_client_id: uuid::Uuid,
+        dpop_jkt: Option<&str>,
+    ) -> Result<Value, OidcError> {
+        let refresh_hash = sha2_256_hex(refresh_token);
 
         // --- Phase 1: Check for replay / theft detection ---
         // This runs in its own transaction so that revocation changes are
@@ -42,7 +59,7 @@ impl RefreshTokenFlow {
             conn.begin().await.map_err(pg_err)?;
 
             let session = match SessionRepo
-                .find_by_refresh_token_hash(&mut conn, &refresh_hash)
+                .find_by_refresh_token_hash(conn, &refresh_hash)
                 .await?
             {
                 Some(s) => s,
@@ -71,9 +88,9 @@ impl RefreshTokenFlow {
                 .is_some_and(|expiry| expiry <= now);
             if refresh_expired || maximum_expired {
                 if let Some(family_id) = session.token_family_id {
-                    SessionRepo.revoke_family(&mut conn, family_id).await?;
+                    SessionRepo.revoke_family(conn, family_id).await?;
                 } else {
-                    SessionRepo.revoke(&mut conn, session.id).await?;
+                    SessionRepo.revoke(conn, session.id).await?;
                 }
                 conn.commit().await.map_err(pg_err)?;
                 return Err(OidcError::InvalidRequest);
@@ -83,9 +100,9 @@ impl RefreshTokenFlow {
             // If this session was already rotated (has a successor), it's a reuse.
             // Commit the revocation before returning the error.
             if session.rotated_at.is_some() {
-                SessionRepo.mark_reused(&mut conn, session.id).await?;
+                SessionRepo.mark_reused(conn, session.id).await?;
                 if let Some(family_id) = session.token_family_id {
-                    SessionRepo.revoke_family(&mut conn, family_id).await?;
+                    SessionRepo.revoke_family(conn, family_id).await?;
                 }
                 conn.commit().await.map_err(pg_err)?;
                 return Err(OidcError::InvalidRequest);
@@ -99,7 +116,7 @@ impl RefreshTokenFlow {
         with_transaction!(conn, pg_err, {
             // Re-fetch the session (we verified above it's not revoked/rotated).
             let session = match SessionRepo
-                .find_by_refresh_token_hash(&mut conn, &refresh_hash)
+                .find_by_refresh_token_hash(conn, &refresh_hash)
                 .await?
             {
                 Some(s)
@@ -129,7 +146,7 @@ impl RefreshTokenFlow {
 
             // --- Fetch user for ID token claims ---
             let user_id = session.user_id.ok_or(OidcError::NotFound("user".into()))?;
-            let user = match UserRepo.find_by_id(&mut conn, user_id).await? {
+            let user = match UserRepo.find_by_id(conn, user_id).await? {
                 Some(u) => u,
                 None => return Err(OidcError::NotFound("user".into())),
             };
@@ -139,7 +156,7 @@ impl RefreshTokenFlow {
                 ));
             }
             if OrganizationRepo
-                .is_managed_user_blocked(&mut conn, user.id)
+                .is_managed_user_blocked(conn, user.id)
                 .await?
             {
                 return Err(OidcError::AuthorizationDenied(
@@ -150,14 +167,14 @@ impl RefreshTokenFlow {
             // --- Issue new tokens ---
             // Compute subject based on client's subject_type
             // We need to look up the client to check subject_type
-            let client = match ClientRepo.find_by_id(&mut conn, session.client_id).await? {
+            let client = match ClientRepo.find_by_id(conn, session.client_id).await? {
                 Some(c) if c.enabled => c,
                 Some(_) => return Err(OidcError::InvalidClient),
                 None => return Err(OidcError::InvalidClient),
             };
             let offline_policy = if session.offline_session {
                 let realm = RealmRepo
-                    .find_by_id(&mut conn, session.realm_id)
+                    .find_by_id(conn, session.realm_id)
                     .await?
                     .ok_or_else(|| OidcError::NotFound("realm".into()))?;
                 Some(oidc_core::models::OfflineSessionPolicy::from_realm_config(
@@ -184,12 +201,12 @@ impl RefreshTokenFlow {
             let audience = client.client_id.clone();
             let scopes = session.scope.clone();
             let organization = crate::organization_claims::resolve_organization_claim(
-                &mut conn, user_id, client.id, &scopes,
+                conn, user_id, client.id, &scopes,
             )
             .await?;
-            let role_claims = crate::role_claims::resolve_role_claims(&mut conn, user_id).await?;
+            let role_claims = crate::role_claims::resolve_role_claims(conn, user_id).await?;
             let mapped_claims = crate::protocol_mappers::resolve_mapped_claims(
-                &mut conn,
+                conn,
                 client.id,
                 Some(&user),
                 &scopes,
@@ -200,7 +217,9 @@ impl RefreshTokenFlow {
             // Generate sid early so it can be included in both the ID token and session
             let sid = oidc_core::utils::generate_sid().unwrap_or_default();
 
-            let token_svc = state.token_service_for_realm(session.realm_id).await?;
+            let token_svc = state
+                .token_service_for_realm_with_conn(conn, session.realm_id)
+                .await?;
             let access_token = token_svc
                 .issue_access_token_with_extra(
                     &subject,
@@ -300,10 +319,10 @@ impl RefreshTokenFlow {
                 amr: session.amr.clone(),
             };
 
-            SessionRepo.create(&mut conn, &new_session).await?;
+            SessionRepo.create(conn, &new_session).await?;
 
             // Mark the old session as rotated via the repository
-            SessionRepo.mark_rotated(&mut conn, session.id).await?;
+            SessionRepo.mark_rotated(conn, session.id).await?;
 
             let token_type = if dpop_jkt.is_some() { "DPoP" } else { "Bearer" };
 

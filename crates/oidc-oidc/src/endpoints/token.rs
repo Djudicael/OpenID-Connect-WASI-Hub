@@ -98,9 +98,18 @@ pub async fn token_handler_with_endpoint_uri(
         .ok_or(OidcError::InvalidRequest)?
         .as_str();
 
+    // ── Single per-request DB connection (stateless, no pool) ───────────
+    let mut conn = state.connect().await?;
+
     // ── Client authentication ──────────────────────────────────────────
-    let (client, client_id) =
-        authenticate_client(&state, &params, presented_auth_method, token_endpoint_uri).await?;
+    let (client, client_id) = authenticate_client(
+        &state,
+        &mut conn,
+        &params,
+        presented_auth_method,
+        token_endpoint_uri,
+    )
+    .await?;
 
     // Check grant type is allowed
     if !client.allowed_grant_types.contains(&grant_type.to_string()) {
@@ -117,8 +126,7 @@ pub async fn token_handler_with_endpoint_uri(
 
         // At the token endpoint, no access_token exists yet, so ath is NOT required
         let proof = verify_dpop_proof(dpop_value, "POST", token_endpoint_uri, None, now)?;
-        let mut dpop_conn = state.connect().await?;
-        crate::tokens::dpop::check_and_record_dpop_replay(&mut dpop_conn, &proof).await?;
+        crate::tokens::dpop::check_and_record_dpop_replay(&mut conn, &proof).await?;
 
         Some(proof.jwk_thumbprint)
     } else {
@@ -135,8 +143,9 @@ pub async fn token_handler_with_endpoint_uri(
                 .get("code_verifier")
                 .ok_or(OidcError::InvalidRequest)?;
 
-            AuthorizationCodeFlow::execute(
+            AuthorizationCodeFlow::execute_with_conn(
                 &state,
+                &mut conn,
                 code,
                 redirect_uri,
                 &client_id,
@@ -155,15 +164,28 @@ pub async fn token_handler_with_endpoint_uri(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            ClientCredentialsFlow::execute(&state, &client, &requested_scopes, dpop_jkt.as_deref())
-                .await?
+            ClientCredentialsFlow::execute_with_conn(
+                &state,
+                &mut conn,
+                &client,
+                &requested_scopes,
+                dpop_jkt.as_deref(),
+            )
+            .await?
         }
         "refresh_token" => {
             let refresh_token = params
                 .get("refresh_token")
                 .ok_or(OidcError::InvalidRequest)?;
 
-            RefreshTokenFlow::execute(&state, refresh_token, client.id, dpop_jkt.as_deref()).await?
+            RefreshTokenFlow::execute_with_conn(
+                &state,
+                &mut conn,
+                refresh_token,
+                client.id,
+                dpop_jkt.as_deref(),
+            )
+            .await?
         }
         "urn:ietf:params:oauth:grant-type:device_code" => {
             let device_code = params.get("device_code").ok_or(OidcError::InvalidRequest)?;
@@ -233,6 +255,7 @@ pub async fn token_handler_with_endpoint_uri(
 /// Returns the authenticated `Client` and its `client_id` string.
 async fn authenticate_client(
     state: &OidcState,
+    conn: &mut oidc_repository::Connection,
     params: &HashMap<String, String>,
     presented_auth_method: PresentedClientAuthMethod,
     token_endpoint_uri: &str,
@@ -256,9 +279,8 @@ async fn authenticate_client(
         }
         let client_id = claims.iss;
 
-        let mut conn = state.connect().await?;
         let client = ClientRepo
-            .find_by_client_id(&mut conn, &client_id)
+            .find_by_client_id(conn, &client_id)
             .await?
             .ok_or(OidcError::InvalidClient)?;
 
@@ -321,9 +343,8 @@ async fn authenticate_client(
         .ok_or(OidcError::InvalidClient)?
         .clone();
 
-    let mut conn = state.connect().await?;
     let client = ClientRepo
-        .find_by_client_id(&mut conn, &client_id)
+        .find_by_client_id(conn, &client_id)
         .await?
         .ok_or(OidcError::InvalidClient)?;
 
@@ -350,7 +371,8 @@ async fn authenticate_client(
                 .client_secret_hash
                 .as_ref()
                 .ok_or(OidcError::InvalidClient)?;
-            if !state.hasher.verify(client_secret, hash)? {
+            if !oidc_core::traits::verify_client_secret(client_secret, hash, state.hasher.as_ref())?
+            {
                 return Err(OidcError::InvalidClient);
             }
         }
@@ -365,7 +387,8 @@ async fn authenticate_client(
                 .client_secret_hash
                 .as_ref()
                 .ok_or(OidcError::InvalidClient)?;
-            if !state.hasher.verify(client_secret, hash)? {
+            if !oidc_core::traits::verify_client_secret(client_secret, hash, state.hasher.as_ref())?
+            {
                 return Err(OidcError::InvalidClient);
             }
         }

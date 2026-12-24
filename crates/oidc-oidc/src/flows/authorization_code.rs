@@ -32,10 +32,31 @@ impl AuthorizationCodeFlow {
         dpop_jkt: Option<&str>,
     ) -> Result<Value, OidcError> {
         let mut conn = state.connect().await?;
+        Self::execute_with_conn(
+            state,
+            &mut conn,
+            code,
+            redirect_uri,
+            client_id,
+            code_verifier,
+            dpop_jkt,
+        )
+        .await
+    }
 
+    /// Execute the authorization code flow reusing an existing database connection.
+    pub async fn execute_with_conn(
+        state: &OidcState,
+        conn: &mut oidc_repository::Connection,
+        code: &str,
+        redirect_uri: &str,
+        client_id: &str,
+        code_verifier: &str,
+        dpop_jkt: Option<&str>,
+    ) -> Result<Value, OidcError> {
         with_transaction!(conn, pg_err, {
             // --- Look up and validate the authorization code ---
-            let auth_code = match AuthCodeRepo.find_by_code(&mut conn, code).await? {
+            let auth_code = match AuthCodeRepo.find_by_code(conn, code).await? {
                 Some(ac) => ac,
                 None => return Err(OidcError::InvalidRequest),
             };
@@ -49,7 +70,7 @@ impl AuthorizationCodeFlow {
             }
 
             // --- Validate client ---
-            let client = match ClientRepo.find_by_client_id(&mut conn, client_id).await? {
+            let client = match ClientRepo.find_by_client_id(conn, client_id).await? {
                 Some(c) if c.id == auth_code.client_id && c.enabled => c,
                 Some(_) => return Err(OidcError::InvalidClient),
                 None => return Err(OidcError::InvalidClient),
@@ -62,10 +83,10 @@ impl AuthorizationCodeFlow {
             }
 
             // --- Mark code as used ---
-            AuthCodeRepo.mark_used(&mut conn, auth_code.id).await?;
+            AuthCodeRepo.mark_used(conn, auth_code.id).await?;
 
             // --- Fetch user for ID token claims ---
-            let user = match UserRepo.find_by_id(&mut conn, auth_code.user_id).await? {
+            let user = match UserRepo.find_by_id(conn, auth_code.user_id).await? {
                 Some(u) => u,
                 None => return Err(OidcError::NotFound("user".into())),
             };
@@ -91,7 +112,7 @@ impl AuthorizationCodeFlow {
             let offline_session = scopes.iter().any(|scope| scope == "offline_access");
             let offline_policy = if offline_session {
                 let realm = RealmRepo
-                    .find_by_id(&mut conn, auth_code.realm_id)
+                    .find_by_id(conn, auth_code.realm_id)
                     .await?
                     .ok_or_else(|| OidcError::NotFound("realm".into()))?;
                 Some(oidc_core::models::OfflineSessionPolicy::from_realm_config(
@@ -101,12 +122,12 @@ impl AuthorizationCodeFlow {
                 None
             };
             let organization = crate::organization_claims::resolve_organization_claim(
-                &mut conn, user.id, client.id, &scopes,
+                conn, user.id, client.id, &scopes,
             )
             .await?;
-            let role_claims = crate::role_claims::resolve_role_claims(&mut conn, user.id).await?;
+            let role_claims = crate::role_claims::resolve_role_claims(conn, user.id).await?;
             let mapped_claims = crate::protocol_mappers::resolve_mapped_claims(
-                &mut conn,
+                conn,
                 client.id,
                 Some(&user),
                 &scopes,
@@ -117,7 +138,9 @@ impl AuthorizationCodeFlow {
             // Generate sid early so it can be included in both the ID token and session
             let sid = oidc_core::utils::generate_sid().unwrap_or_default();
 
-            let token_svc = state.token_service_for_realm(auth_code.realm_id).await?;
+            let token_svc = state
+                .token_service_for_realm_with_conn(conn, auth_code.realm_id)
+                .await?;
             let access_token = token_svc
                 .issue_access_token_with_extra(
                     &subject,
@@ -204,7 +227,7 @@ impl AuthorizationCodeFlow {
                 resource_access: role_claims.resource_access,
                 groups: {
                     let groups = oidc_repository::repositories::group_repo::GroupRepo
-                        .find_by_user_id(&mut conn, user.id)
+                        .find_by_user_id(conn, user.id)
                         .await
                         .unwrap_or_default();
                     if groups.is_empty() {
@@ -265,7 +288,7 @@ impl AuthorizationCodeFlow {
                 amr: resolved_acr_amr.amr.clone(),
             };
 
-            SessionRepo.create(&mut conn, &session).await?;
+            SessionRepo.create(conn, &session).await?;
 
             let token_type = if dpop_jkt.is_some() { "DPoP" } else { "Bearer" };
 

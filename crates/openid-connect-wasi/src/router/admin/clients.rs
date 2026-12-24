@@ -216,7 +216,17 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
             let plain = req
                 .client_secret
                 .unwrap_or_else(|| generate_opaque_token().unwrap_or_default());
-            let hash = match state.hasher.hash(&plain) {
+            if plain.len() < oidc_core::traits::hasher::MIN_HIGH_ENTROPY_CLIENT_SECRET_LEN {
+                tracing::warn!(
+                    client_id = %req.client_id,
+                    "manually supplied client_secret is shorter than {} characters; falling back to Argon2id hashing (use an auto-generated secret or private_key_jwt for best WASI performance)",
+                    oidc_core::traits::hasher::MIN_HIGH_ENTROPY_CLIENT_SECRET_LEN
+                );
+            }
+            let hash = match oidc_core::traits::hash_client_secret_or_argon2(
+                &plain,
+                state.hasher.as_ref(),
+            ) {
                 Ok(h) => h,
                 Err(e) => {
                     tracing::error!("create client hash error: {e}");
@@ -336,6 +346,7 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
 #[derive(Deserialize)]
 pub struct UpdateRequest {
     name: Option<String>,
+    client_secret: Option<String>,
     redirect_uris: Option<Vec<String>>,
     allowed_scopes: Option<Vec<String>>,
     allowed_grant_types: Option<Vec<String>>,
@@ -388,6 +399,26 @@ pub async fn update(
     };
     if let Some(v) = req.name {
         client.name = v;
+    }
+    if let Some(secret) = req.client_secret {
+        if client.client_type != ClientType::Confidential || secret.trim().is_empty() {
+            return bad_request();
+        }
+        if secret.len() < oidc_core::traits::hasher::MIN_HIGH_ENTROPY_CLIENT_SECRET_LEN {
+            tracing::warn!(
+                client_id = %client.client_id,
+                "manually supplied client_secret is shorter than {} characters; falling back to Argon2id hashing",
+                oidc_core::traits::hasher::MIN_HIGH_ENTROPY_CLIENT_SECRET_LEN
+            );
+        }
+        client.client_secret_hash =
+            match oidc_core::traits::hash_client_secret_or_argon2(&secret, state.hasher.as_ref()) {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    tracing::error!("update client hash error: {e}");
+                    return internal_error();
+                }
+            };
     }
     if let Some(v) = req.redirect_uris {
         client.redirect_uris = v;

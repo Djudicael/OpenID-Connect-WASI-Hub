@@ -53,9 +53,9 @@ pub async fn introspect_handler(
         )
         .await?;
 
-        // Verify the token signature, expiry, and extract full claims
+        // Verify the token signature, expiry, and extract full claims (reusing `conn`)
         let claims = match state
-            .verify_access_token_with_claims_any_issuer(token)
+            .verify_access_token_with_claims_any_issuer_conn(&mut conn, token)
             .await
         {
             Ok(c) => c,

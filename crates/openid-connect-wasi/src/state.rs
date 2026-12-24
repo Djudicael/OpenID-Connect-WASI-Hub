@@ -230,7 +230,7 @@ impl AppState {
                     std::env::var("OIDC_RESEND_ENDPOINT").ok(),
                 ));
             }
-            _ => tracing::warn!(
+            _ => tracing::debug!(
                 "OIDC_RESEND_API_KEY and OIDC_EMAIL_FROM are not both set; email delivery uses the development logger"
             ),
         }

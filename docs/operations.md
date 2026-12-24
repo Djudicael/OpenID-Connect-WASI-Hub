@@ -26,6 +26,11 @@ Use these unauthenticated health endpoints from the platform:
 
 Keep health checks separate from user sign-in checks. A successful liveness response does not prove that an application callback, email provider, or external identity provider is configured correctly.
 
+### HTTP caching and database connections in WASI
+
+- Public discovery and JWKS endpoints (`/.well-known/openid-configuration`, `/realms/{realm}/.well-known/openid-configuration`, `/oidc/jwks`, and `/realms/{realm}/protocol/openid-connect/certs`) return `Cache-Control: public, max-age=300` and a strong `ETag`, and answer conditional `If-None-Match` requests with `304 Not Modified`. Upstream proxies and resource servers can safely cache these documents.
+- The WASI component stays stateless with no internal connection pool, reusing a single PostgreSQL connection per request on hot OIDC endpoints (`/token`, `/introspect`, `/userinfo`, `/certs`). Use an external transaction-mode pooler such as PgBouncer in front of PostgreSQL for high-concurrency deployments.
+
 ## Review sessions
 
 For continuous realm-scoped session and audit gauges, see

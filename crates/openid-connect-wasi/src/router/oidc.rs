@@ -13,8 +13,9 @@ use crate::state::AppState;
 /// Build the OIDC sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/.well-known/openid-configuration", get(|State(state): State<AppState>| async move {
-            oidc_oidc::discovery_handler(state.oidc_state()).await
+        .route("/.well-known/openid-configuration", get(|State(state): State<AppState>, headers: axum::http::HeaderMap| async move {
+            let doc = oidc_oidc::discovery_handler(state.oidc_state()).await;
+            cacheable_json_response(&headers, &doc.0)
         }))
         .route("/.well-known/webfinger", get(|State(state): State<AppState>, Query(params): Query<oidc_oidc::endpoints::webfinger::WebFingerQuery>| async move {
             match oidc_oidc::endpoints::webfinger::webfinger_handler(State(state.oidc_state()), Query(params)).await {
@@ -22,10 +23,11 @@ pub fn router() -> Router<AppState> {
                 Err(e) => oidc_oidc::errors::from_oidc_error(&e).into_response(),
             }
         }))
-        .route("/oidc/jwks", get(|State(state): State<AppState>| async move {
-            oidc_oidc::endpoints::jwks::jwks_handler(state.oidc_state())
-                .await
-                .unwrap()
+        .route("/oidc/jwks", get(|State(state): State<AppState>, headers: axum::http::HeaderMap| async move {
+            match oidc_oidc::endpoints::jwks::jwks_handler(state.oidc_state()).await {
+                Ok(doc) => cacheable_json_response(&headers, &doc.0),
+                Err(e) => oidc_oidc::errors::from_oidc_error(&e).into_response(),
+            }
         }))
         .route("/oidc/authorize", get(|State(state): State<AppState>, headers: axum::http::HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
             oidc_oidc::endpoints::authorize::authorize_handler(state.oidc_state(), headers, Query(params)).await
@@ -904,21 +906,75 @@ async fn per_realm_logout_handler(
     oidc_oidc::endpoints::logout::logout_handler(realm_state, headers, Query(params)).await
 }
 
+/// Serialize a public OIDC metadata/JWKS JSON document with standard HTTP
+/// caching headers (`Cache-Control: public, max-age=300` + strong `ETag`) and
+/// `If-None-Match` → `304 Not Modified` support.
+fn cacheable_json_response(
+    request_headers: &axum::http::HeaderMap,
+    value: &serde_json::Value,
+) -> axum::response::Response {
+    let body = match serde_json::to_string(value) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::error!(error = %e, "failed to serialize cacheable OIDC document");
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "server_error"})),
+            )
+                .into_response();
+        }
+    };
+
+    let digest = oidc_core::utils::sha2_256_hex(&body);
+    let etag = format!("\"{}\"", &digest[..32]);
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("public, max-age=300"),
+    );
+    if let Ok(etag_val) = axum::http::HeaderValue::from_str(&etag) {
+        headers.insert(axum::http::header::ETAG, etag_val);
+    }
+
+    if let Some(if_none_match) = request_headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        let matched = if_none_match.split(',').any(|candidate| {
+            let c = candidate.trim();
+            c == "*" || c == etag || c.strip_prefix("W/") == Some(etag.as_str())
+        });
+        if matched {
+            return (axum::http::StatusCode::NOT_MODIFIED, headers).into_response();
+        }
+    }
+
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    (axum::http::StatusCode::OK, headers, body).into_response()
+}
+
 /// Per-realm discovery handler (Keycloak-compatible).
 async fn per_realm_discovery_handler(
     State(state): State<AppState>,
     Path(realm): Path<String>,
-) -> Json<serde_json::Value> {
-    oidc_oidc::realm_discovery_handler(state.oidc_state(), realm).await
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let doc = oidc_oidc::realm_discovery_handler(state.oidc_state(), realm).await;
+    cacheable_json_response(&headers, &doc.0)
 }
 
 /// Per-realm JWKS (certs) handler.
 async fn per_realm_certs_handler(
     State(state): State<AppState>,
     Path(realm): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     match oidc_oidc::endpoints::jwks::realm_jwks_handler(state.oidc_state(), realm).await {
-        Ok(json) => json.into_response(),
+        Ok(json) => cacheable_json_response(&headers, &json.0),
         Err(e) => {
             let status = match e {
                 oidc_core::OidcError::NotFound(_) => axum::http::StatusCode::NOT_FOUND,

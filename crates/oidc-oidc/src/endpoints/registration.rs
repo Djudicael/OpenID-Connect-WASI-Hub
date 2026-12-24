@@ -181,14 +181,14 @@ pub async fn register_handler(
             let mut secret_bytes = [0u8; 32];
             getrandom::fill(&mut secret_bytes).map_err(|e| OidcError::Internal(e.to_string()))?;
             let secret = base64::engine::general_purpose::STANDARD.encode(secret_bytes);
-            let hash = state.hasher.hash(&secret)?;
+            let hash = oidc_core::traits::hash_client_secret(&secret)?;
             (ClientType::Confidential, Some(secret), Some(hash), None)
         }
         "client_secret_jwt" => {
             let mut secret_bytes = [0u8; 32];
             getrandom::fill(&mut secret_bytes).map_err(|e| OidcError::Internal(e.to_string()))?;
             let secret = base64::engine::general_purpose::STANDARD.encode(secret_bytes);
-            let hash = state.hasher.hash(&secret)?;
+            let hash = oidc_core::traits::hash_client_secret(&secret)?;
             let encrypted = state.encrypt_client_encryption_key(secret.as_bytes())?;
             (
                 ClientType::Confidential,

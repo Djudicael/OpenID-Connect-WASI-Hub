@@ -207,7 +207,9 @@ pub async fn authenticate_client_for_endpoint(
     }
 
     if let Some(ref hash) = client.client_secret_hash {
-        if !state.hasher.verify(client_secret, hash).unwrap_or(false) {
+        if !oidc_core::traits::verify_client_secret(client_secret, hash, state.hasher.as_ref())
+            .unwrap_or(false)
+        {
             return Err(OidcErrorResponse::invalid_client(
                 "Invalid client credentials",
             ));
