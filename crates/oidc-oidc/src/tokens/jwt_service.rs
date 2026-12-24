@@ -1076,6 +1076,20 @@ fn reconstruct_ed25519_public_key(x_b64: &str) -> Result<ed25519_dalek::Verifyin
         .map_err(|_| OidcError::InvalidClientAssertion("invalid Ed25519 public key".into()))
 }
 
+/// Reconstruct a FIPS 204 ML-DSA-65 verifying key from an AKP JWK `pub`
+/// (base64url-encoded 1952-byte public key).
+fn reconstruct_mldsa65_public_key(
+    pub_b64: &str,
+) -> Result<ml_dsa::VerifyingKey<ml_dsa::MlDsa65>, OidcError> {
+    let pub_bytes = b64_decode(pub_b64)
+        .map_err(|_| OidcError::InvalidClientAssertion("invalid ML-DSA-65 pub".into()))?;
+    let encoded: ml_dsa::EncodedVerifyingKey<ml_dsa::MlDsa65> =
+        pub_bytes.as_slice().try_into().map_err(|_| {
+            OidcError::InvalidClientAssertion("invalid ML-DSA-65 public key length".into())
+        })?;
+    Ok(ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(&encoded))
+}
+
 /// Verify a JWT signature using a single JWK value.
 pub fn verify_signature_with_jwk(
     signing_input: &[u8],
@@ -1124,6 +1138,29 @@ pub fn verify_signature_with_jwk(
             public_key.verify(signing_input, &sig).map_err(|_| {
                 OidcError::InvalidClientAssertion("EdDSA signature verification failed".into())
             })?;
+        }
+        "ML-DSA-65" => {
+            if kty != "AKP" {
+                return Err(OidcError::InvalidClientAssertion(
+                    "ML-DSA-65 JWK requires kty AKP".into(),
+                ));
+            }
+            let pub_b64 = jwk.get("pub").and_then(|v| v.as_str()).ok_or_else(|| {
+                OidcError::InvalidClientAssertion("ML-DSA-65 JWK missing pub".into())
+            })?;
+            let public_key = reconstruct_mldsa65_public_key(pub_b64)?;
+            let encoded: ml_dsa::EncodedSignature<ml_dsa::MlDsa65> =
+                signature.try_into().map_err(|_| {
+                    OidcError::InvalidClientAssertion("invalid ML-DSA-65 signature length".into())
+                })?;
+            let sig = ml_dsa::Signature::<ml_dsa::MlDsa65>::decode(&encoded).ok_or_else(|| {
+                OidcError::InvalidClientAssertion("invalid ML-DSA-65 signature".into())
+            })?;
+            if !public_key.verify_with_context(signing_input, &[], &sig) {
+                return Err(OidcError::InvalidClientAssertion(
+                    "ML-DSA-65 signature verification failed".into(),
+                ));
+            }
         }
         _ => {
             return Err(OidcError::InvalidClientAssertion(format!(
@@ -2803,5 +2840,88 @@ mod tests {
 
         // Explicitly requesting RS256 / JWKS triggers RSA parsing and surfaces the error.
         assert!(service.jwks().is_err());
+    }
+
+    #[test]
+    fn verify_client_assertion_supports_mldsa65_akp_jwk() {
+        let mut seed_bytes = [0u8; 32];
+        getrandom::fill(&mut seed_bytes).expect("seed generation should succeed");
+        let signing_key =
+            ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&ml_dsa::Seed::from(seed_bytes));
+        let pub_b64 = b64_encode(signing_key.verifying_key().encode().as_slice());
+
+        let jwks = serde_json::json!({
+            "keys": [{
+                "kty": "AKP",
+                "kid": "pq-client-1",
+                "alg": "ML-DSA-65",
+                "use": "sig",
+                "pub": pub_b64,
+            }]
+        });
+
+        let now = 1_700_000_000i64;
+        let aud = "https://issuer.example/realms/master/protocol/openid-connect/token";
+        let client_id = "pq-service-client";
+
+        let header_b64 = b64_encode(
+            &serde_json::to_vec(&serde_json::json!({
+                "alg": "ML-DSA-65",
+                "typ": "JWT",
+                "kid": "pq-client-1",
+            }))
+            .unwrap(),
+        );
+        let claims_b64 = b64_encode(
+            &serde_json::to_vec(&serde_json::json!({
+                "iss": client_id,
+                "sub": client_id,
+                "aud": aud,
+                "iat": now,
+                "exp": now + 60,
+                "jti": "pq-jti-1",
+            }))
+            .unwrap(),
+        );
+        let signing_input = format!("{header_b64}.{claims_b64}");
+        let sig = signing_key
+            .try_sign(signing_input.as_bytes())
+            .expect("ML-DSA-65 signing should succeed");
+        let sig_b64 = b64_encode(sig.encode().as_slice());
+        let assertion = format!("{signing_input}.{sig_b64}");
+
+        let verified =
+            JwtTokenService::verify_client_assertion(&assertion, &jwks, aud, client_id, now)
+                .expect("valid ML-DSA-65 client assertion must verify");
+        assert_eq!(verified.iss, client_id);
+
+        // Tampered signature must fail.
+        let mut bad_sig = sig.encode().as_slice().to_vec();
+        bad_sig[0] ^= 0xff;
+        let bad_assertion = format!("{signing_input}.{}", b64_encode(&bad_sig));
+        assert!(
+            JwtTokenService::verify_client_assertion(&bad_assertion, &jwks, aud, client_id, now)
+                .is_err()
+        );
+
+        // Wrong kty must fail.
+        let wrong_kty_jwks = serde_json::json!({
+            "keys": [{
+                "kty": "OKP",
+                "kid": "pq-client-1",
+                "alg": "ML-DSA-65",
+                "pub": pub_b64,
+            }]
+        });
+        assert!(
+            JwtTokenService::verify_client_assertion(
+                &assertion,
+                &wrong_kty_jwks,
+                aud,
+                client_id,
+                now
+            )
+            .is_err()
+        );
     }
 }

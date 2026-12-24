@@ -24,8 +24,11 @@ an invalid value is rejected when the token service is constructed. Configure
 the same value across replicas and restart them consistently. This setting
 applies to access tokens across this Hub instance, including realm-specific
 token services and the `client_credentials` flow. It does not change ID tokens,
-logout tokens, client assertions, key publication or the existing key-storage
-requirements. Both signing keys must still be configured as before.
+logout tokens, key publication, or the existing key-storage requirements. Both
+classical signing keys must still be configured as before. Independently of
+`OIDC_ACCESS_TOKEN_SIGNING_ALG`, the token endpoint also accepts FIPS 204
+`ML-DSA-65` (`kty: "AKP"`) client assertions for `private_key_jwt` clients
+(advertised in `token_endpoint_auth_signing_alg_values_supported`).
 
 Before enabling EdDSA, verify that every affected resource server accepts it,
 or use a dedicated Hub deployment for those clients. Previously issued RS256

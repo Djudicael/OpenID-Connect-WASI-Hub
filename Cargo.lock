@@ -1331,6 +1331,7 @@ dependencies = [
  "ed25519-dalek",
  "http-body-util",
  "jiff",
+ "ml-dsa",
  "oidc-apikey",
  "oidc-core",
  "oidc-oidc",

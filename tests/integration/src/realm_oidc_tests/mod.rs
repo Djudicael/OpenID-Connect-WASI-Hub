@@ -1121,3 +1121,153 @@ async fn test_per_realm_token_endpoint_private_key_jwt_ed25519() {
         .unwrap();
     assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn test_per_realm_token_endpoint_private_key_jwt_mldsa65() {
+    use ml_dsa::{Keypair, MlDsa65, Seed, SigningKey, signature::Signer};
+
+    let app = TestApp::new().await;
+
+    let admin_login = app
+        .client()
+        .post(format!("{}/oidc/login", app.url()))
+        .json(&json!({
+            "email": fixtures::TEST_USER_EMAIL,
+            "password": fixtures::TEST_USER_PASSWORD,
+        }))
+        .send()
+        .await
+        .expect("admin login failed");
+    assert_eq!(admin_login.status(), StatusCode::OK);
+    let admin_token = admin_login.json::<Value>().await.unwrap()["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let signing_key = SigningKey::<MlDsa65>::from_seed(&Seed::from([0x42u8; 32]));
+    let pub_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(signing_key.verifying_key().encode().as_slice());
+    let kid = "svc-mldsa65-1";
+    let client_id = "mldsa65-pkjwt-service";
+
+    let create_resp = app
+        .client()
+        .post(format!("{}/api/clients", app.url()))
+        .header("authorization", format!("Bearer {admin_token}"))
+        .json(&json!({
+            "realm_id": app.master_realm_id(),
+            "client_id": client_id,
+            "client_type": "confidential",
+            "name": "ML-DSA-65 Private Key JWT Service",
+            "allowed_grant_types": ["client_credentials"],
+            "allowed_scopes": ["openid"],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "jwks": {
+                "keys": [{
+                    "kty": "AKP",
+                    "alg": "ML-DSA-65",
+                    "use": "sig",
+                    "kid": kid,
+                    "pub": pub_b64,
+                }]
+            }
+        }))
+        .send()
+        .await
+        .expect("create ML-DSA-65 private_key_jwt client failed");
+    assert_eq!(create_resp.status(), StatusCode::OK);
+
+    let discovery: Value = app
+        .client()
+        .get(format!(
+            "{}/realms/master/.well-known/openid-configuration",
+            app.url()
+        ))
+        .send()
+        .await
+        .expect("discovery request failed")
+        .json()
+        .await
+        .unwrap();
+    let algs = discovery["token_endpoint_auth_signing_alg_values_supported"]
+        .as_array()
+        .expect("token_endpoint_auth_signing_alg_values_supported array");
+    assert!(
+        algs.iter().any(|v| v == "ML-DSA-65"),
+        "discovery must advertise ML-DSA-65 for token endpoint client assertions"
+    );
+    let expected_aud = discovery["token_endpoint"]
+        .as_str()
+        .expect("token_endpoint in discovery")
+        .to_string();
+
+    let token_url = format!("{}/realms/master/protocol/openid-connect/token", app.url());
+    let now = jiff::Timestamp::now().as_second();
+
+    let header_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "alg": "ML-DSA-65",
+            "typ": "JWT",
+            "kid": kid,
+        }))
+        .unwrap(),
+    );
+    let claims_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "iss": client_id,
+            "sub": client_id,
+            "aud": expected_aud,
+            "iat": now,
+            "exp": now + 60,
+            "jti": uuid::Uuid::new_v4().to_string(),
+        }))
+        .unwrap(),
+    );
+    let signing_input = format!("{header_b64}.{claims_b64}");
+    let sig = signing_key
+        .try_sign(signing_input.as_bytes())
+        .expect("ML-DSA-65 sign should succeed");
+    let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig.encode().as_slice());
+    let assertion = format!("{signing_input}.{sig_b64}");
+
+    let resp = app
+        .client()
+        .post(&token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "grant_type=client_credentials&client_assertion_type={}&client_assertion={}",
+            urlencoding::encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+            urlencoding::encode(&assertion),
+        ))
+        .send()
+        .await
+        .expect("ML-DSA-65 private_key_jwt token request failed");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    let access_token = body["access_token"].as_str().expect("access_token present");
+    let claims = decode_jwt_payload(access_token);
+    assert!(
+        claims["iss"]
+            .as_str()
+            .is_some_and(|iss| iss.ends_with("/realms/master"))
+    );
+
+    // Tampered ML-DSA-65 assertion must be rejected.
+    let mut bad_sig = sig.encode().as_slice().to_vec();
+    bad_sig[0] ^= 0xff;
+    let bad_sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bad_sig);
+    let bad_assertion = format!("{signing_input}.{bad_sig_b64}");
+    let bad_resp = app
+        .client()
+        .post(&token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "grant_type=client_credentials&client_assertion_type={}&client_assertion={}",
+            urlencoding::encode("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+            urlencoding::encode(&bad_assertion),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+}

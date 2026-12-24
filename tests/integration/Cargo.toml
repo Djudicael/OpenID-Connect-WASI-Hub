@@ -37,6 +37,7 @@ url = { workspace = true }
 rand = { workspace = true }
 rsa = { workspace = true }
 ed25519-dalek = { workspace = true }
+ml-dsa = { workspace = true }
 pkcs8 = { workspace = true }
 
 # Test harness — container lifecycle via rustainers (testcontainers for Rust + Podman)

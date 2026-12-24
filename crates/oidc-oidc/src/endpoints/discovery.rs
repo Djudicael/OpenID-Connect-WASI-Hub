@@ -63,7 +63,7 @@ pub async fn discovery_handler(state: OidcState) -> Json<Value> {
         "token_endpoint_auth_methods_supported" => json!([
             "client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt"
         ]),
-        "token_endpoint_auth_signing_alg_values_supported" => json!(["HS256", "HS384", "HS512", "RS256", "EdDSA"]),
+        "token_endpoint_auth_signing_alg_values_supported" => json!(["HS256", "HS384", "HS512", "RS256", "EdDSA", "ML-DSA-65"]),
         "subject_types_supported" => json!(["public", "pairwise"]),
         "id_token_signing_alg_values_supported" => json!(["RS256", "EdDSA", "ML-DSA-65"]),
         "id_token_encryption_alg_values_supported" => json!(["dir", "RSA-OAEP-256", "ML-KEM-768"]),
@@ -151,7 +151,7 @@ pub async fn realm_discovery_handler(state: OidcState, realm: String) -> Json<Va
         "token_endpoint_auth_methods_supported" => json!([
             "client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt"
         ]),
-        "token_endpoint_auth_signing_alg_values_supported" => json!(["HS256", "HS384", "HS512", "RS256", "EdDSA"]),
+        "token_endpoint_auth_signing_alg_values_supported" => json!(["HS256", "HS384", "HS512", "RS256", "EdDSA", "ML-DSA-65"]),
         "subject_types_supported" => json!(["public", "pairwise"]),
         "id_token_signing_alg_values_supported" => json!(["RS256", "EdDSA", "ML-DSA-65"]),
         "id_token_encryption_alg_values_supported" => json!(["dir", "RSA-OAEP-256", "ML-KEM-768"]),

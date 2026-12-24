@@ -20,9 +20,9 @@ cargo tree --locked -i chrono
 
 Expected posture:
 
-- **Post-quantum TLS (`X25519MLKEM768`)**: `rustls` (`0.23.48+`) compiles with
+- **Post-quantum TLS (`X25519MLKEM768`)**: `rustls` (`0.23.49+`) compiles with
   `aws-lc-rs` and `prefer-post-quantum` for both PostgreSQL (`wasi-pg-client`
-  `0.3.0`) and direct LDAPS/StartTLS (`oidc-oidc`). The `ring` crate is
+  `0.4.0`) and direct LDAPS/StartTLS (`oidc-oidc`). The `ring` crate is
   explicitly banned in [deny.toml](../deny.toml). Runtime negotiation of
   `X25519MLKEM768` is verified in direct LDAP unit tests and in the live WASI
   guest handshake test inside `oidc-wasm-dev runtime-test`. Enforce
@@ -32,13 +32,17 @@ Expected posture:
 - **Post-quantum WebAuthn**: `passkey-auth` (`0.3.2+`) enables its `pqc`
   feature (`ml-dsa`) and registration ceremonies advertise ML-DSA-44/65/87
   alongside classical ES256/EdDSA/RS256 fallbacks (`.allow_ml_dsa(true)`).
-- **Opt-in FIPS 204 `ML-DSA-65` JWT signing & AKP JWKS**: Pure-Rust `ml-dsa`
-  (`0.1.2`) supports `OIDC_ACCESS_TOKEN_SIGNING_ALG=ML-DSA-65`, publishes AKP
-  JWKs (`kty: "AKP"`, `alg: "ML-DSA-65"`), and generates per-realm ML-DSA-65
-  keys automatically for newly created realms. See
-  [access-token signing](access-token-signing.md).
+- **Opt-in FIPS 204 `ML-DSA-65` JWT signing, `private_key_jwt` & AKP JWKS**:
+  Pure-Rust `ml-dsa` (`0.1.3`) supports `OIDC_ACCESS_TOKEN_SIGNING_ALG=ML-DSA-65`,
+  publishes AKP JWKs (`kty: "AKP"`, `alg: "ML-DSA-65"`), generates per-realm
+  ML-DSA-65 keys automatically for newly created realms, and verifies
+  `private_key_jwt` client assertions signed with `ML-DSA-65` against a
+  client's AKP JWKS (advertised in
+  `token_endpoint_auth_signing_alg_values_supported`). See
+  [access-token signing](access-token-signing.md) and
+  [service accounts and agents](service-accounts-and-agents.md).
 - **Opt-in FIPS 203 `ML-KEM-768` JWE & classical JWE trade-offs**: Pure-Rust
-  `ml-kem` (`0.3.4`) supports `ML-KEM-768` + `A256GCM` JWE encryption alongside
+  `ml-kem` (`0.3.8`) supports `ML-KEM-768` + `A256GCM` JWE encryption alongside
   symmetric `dir` (`A256GCM`) and legacy `RSA-OAEP-256`. Prefer `dir` or
   `ML-KEM-768` when long-term harvest-now/decrypt-later confidentiality of
   encrypted ID tokens or request objects matters; `RSA-OAEP-256` uses classical
@@ -53,7 +57,7 @@ Expected posture:
   `v1:<kid>:<b64>` ciphertexts and zero-downtime key rotation via
   `OIDC_ENCRYPTION_KEY_PREVIOUS`.
 - **RustCrypto / `crypto-bigint` hardening**: Upstream `passkey-auth` (`0.3.2`),
-  `saml` (`0.1.0-alpha.5`), and `rsa` (`0.10.0`) resolve a single
+  `saml` (`0.1.0-alpha.6`), and `rsa` (`0.10.0`) resolve a single
   `crypto-bigint 0.7.12` without local `[patch.crates-io]` overrides.
 - **Zero tracked advisory exceptions**: `chrono` has been replaced workspace-wide
   by `jiff` (`1.x`), clearing `RUSTSEC-2026-0543` (`ignore = []` in
