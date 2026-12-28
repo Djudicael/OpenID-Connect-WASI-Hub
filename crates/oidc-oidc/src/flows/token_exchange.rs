@@ -115,6 +115,7 @@ impl TokenExchangeFlow {
             match requested_type {
                 TOKEN_TYPE_ACCESS_TOKEN => {
                     Self::issue_access_token(
+                        state,
                         &token_svc,
                         &mut conn,
                         &subject,
@@ -131,6 +132,7 @@ impl TokenExchangeFlow {
                 }
                 TOKEN_TYPE_REFRESH_TOKEN => {
                     Self::issue_refresh_token(
+                        state,
                         &token_svc,
                         &mut conn,
                         &subject,
@@ -375,6 +377,7 @@ impl TokenExchangeFlow {
     /// Issue an access token in response to a token exchange.
     #[allow(clippy::too_many_arguments)]
     async fn issue_access_token(
+        state: &OidcState,
         token_svc: &crate::tokens::JwtTokenService,
         conn: &mut oidc_repository::Connection,
         subject: &str,
@@ -420,6 +423,7 @@ impl TokenExchangeFlow {
                     resource_access: include_roles
                         .then_some(role_claims.resource_access)
                         .flatten(),
+                    mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                     ..Default::default()
                 }),
             )
@@ -487,6 +491,7 @@ impl TokenExchangeFlow {
     /// Issue a refresh token in response to a token exchange.
     #[allow(clippy::too_many_arguments)]
     async fn issue_refresh_token(
+        state: &OidcState,
         token_svc: &crate::tokens::JwtTokenService,
         conn: &mut oidc_repository::Connection,
         subject: &str,
@@ -530,6 +535,7 @@ impl TokenExchangeFlow {
                     resource_access: include_roles
                         .then_some(role_claims.resource_access)
                         .flatten(),
+                    mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                     ..Default::default()
                 }),
             )
@@ -647,6 +653,7 @@ impl TokenExchangeFlow {
                     resource_access: include_roles
                         .then(|| role_claims.resource_access.clone())
                         .flatten(),
+                    mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                     ..Default::default()
                 }),
             )

@@ -48,6 +48,8 @@ portpicker = { workspace = true }
 # PQC TLS runtime verification
 rustls = { workspace = true }
 rcgen = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
 
 # Workspace
 oidc-core = { workspace = true }

@@ -77,6 +77,8 @@ Use this page to choose a goal. The guides describe the administration console u
 - [Offline access](offline-access.md)
 - [Consent and application access](consent-and-application-access.md)
 - [CIBA sign-in approval](ciba.md)
+- [Mutual-TLS client authentication and certificate-bound tokens (RFC 8705)](mtls.md)
+- [OpenID Foundation (OIDF) Conformance & FAPI 2.0](oidf-conformance.md)
 
 ## Protect APIs
 

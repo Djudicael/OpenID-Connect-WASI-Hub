@@ -255,6 +255,7 @@ impl JwtBearerFlow {
                         resource_access: include_roles
                             .then_some(role_claims.resource_access)
                             .flatten(),
+                        mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                         ..Default::default()
                     }),
                 )

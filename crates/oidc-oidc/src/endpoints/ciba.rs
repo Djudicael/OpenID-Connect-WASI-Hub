@@ -27,7 +27,7 @@ pub async fn authentication_request(
     mut params: HashMap<String, String>,
     realm_name: Option<&str>,
 ) -> Result<Json<Value>, OidcErrorResponse> {
-    let method = detect_presented_client_auth_method(&headers, &params)?;
+    let method = detect_presented_client_auth_method(&headers, &params, &state.mtls)?;
     inject_basic_auth_credentials(&headers, &mut params)?;
     let endpoint = state.backchannel_authentication_endpoint_uri();
     let mut conn = state
@@ -35,7 +35,8 @@ pub async fn authentication_request(
         .await
         .map_err(OidcErrorResponse::from_internal)?;
     let client =
-        authenticate_client_for_endpoint(&state, &params, &mut conn, method, &endpoint).await?;
+        authenticate_client_for_endpoint(&state, &headers, &params, &mut conn, method, &endpoint)
+            .await?;
     if !client
         .allowed_grant_types
         .iter()

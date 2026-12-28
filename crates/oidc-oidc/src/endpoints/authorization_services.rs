@@ -722,6 +722,7 @@ async fn issue_rpt(
             Some(&resources),
             Some(AccessTokenExtraClaims {
                 custom_claims,
+                mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                 ..Default::default()
             }),
         )

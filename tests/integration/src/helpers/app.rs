@@ -89,6 +89,11 @@ impl TestApp {
     /// 5. Spawn the server on `127.0.0.1:0` (random port).
     /// 6. Return a `TestApp` with the base URL and HTTP client.
     pub async fn new() -> Self {
+        Self::new_with_mtls(oidc_oidc::tokens::mtls::MtlsConfig::default()).await
+    }
+
+    /// Spawn a new [`TestApp`] with explicit Mutual-TLS (RFC 8705) proxy config.
+    pub async fn new_with_mtls(mtls: oidc_oidc::tokens::mtls::MtlsConfig) -> Self {
         let db_url = database_url().await;
 
         // -----------------------------------------------------------------
@@ -144,6 +149,8 @@ impl TestApp {
                 pairwise_salt: "test-pairwise-salt".to_string(),
                 signing_key: Some(rsa_pem.clone()),
                 ed25519_key: Some(ed_pem.clone()),
+                mtls,
+                require_par: false,
             }
         };
         let app = openid_connect_wasi::app_router_with_config(config);

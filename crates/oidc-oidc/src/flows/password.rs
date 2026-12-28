@@ -455,6 +455,7 @@ impl PasswordFlow {
                     Some(AccessTokenExtraClaims {
                         custom_claims: mapped_claims.access_token.clone(),
                         additional_audiences: mapped_claims.access_audiences.clone(),
+                        mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                         ..Default::default()
                     }),
                 )

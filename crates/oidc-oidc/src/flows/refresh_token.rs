@@ -238,11 +238,12 @@ impl RefreshTokenFlow {
                         resource_access: include_access_roles
                             .then(|| role_claims.resource_access.clone())
                             .flatten(),
+                        mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                     }),
                 )
                 .await?;
 
-            let at_hash = oidc_core::utils::compute_at_hash(&access_token);
+            let at_hash = token_svc.compute_token_hash(&access_token);
 
             let original_auth_time = session.auth_time.unwrap_or(session.created_at);
             let id_token_extra = IdTokenExtraClaims {

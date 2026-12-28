@@ -801,13 +801,36 @@ impl TokenService for MockTokenService {
         subject: &str,
         audience: &str,
         scopes: &[String],
-        _dpop_jkt: Option<&str>,
-        _authorization_details: Option<&serde_json::Value>,
+        dpop_jkt: Option<&str>,
+        authorization_details: Option<&serde_json::Value>,
+        resource: Option<&[String]>,
+    ) -> Result<String, OidcError> {
+        self.issue_access_token_with_extra(
+            subject,
+            audience,
+            scopes,
+            dpop_jkt,
+            authorization_details,
+            resource,
+            None,
+        )
+        .await
+    }
+
+    async fn issue_access_token_with_extra(
+        &self,
+        subject: &str,
+        audience: &str,
+        scopes: &[String],
+        dpop_jkt: Option<&str>,
+        authorization_details: Option<&serde_json::Value>,
         _resource: Option<&[String]>,
+        extra: Option<super::token_service::AccessTokenExtraClaims>,
     ) -> Result<String, OidcError> {
         // Generate a deterministic-ish token for testing
         let token = format!("at:{}:{}:{}", subject, audience, scopes.join(","));
-        let cnf = _dpop_jkt.map(|jkt| serde_json::json!({"jkt": jkt}));
+        let extra = extra.unwrap_or_default();
+        let cnf = super::token_service::build_cnf_claim(dpop_jkt, extra.mtls_x5t_s256.as_deref());
         let claims = VerifiedAccessToken {
             sub: subject.to_string(),
             aud: serde_json::Value::Array(vec![serde_json::Value::String(audience.to_string())]),
@@ -816,11 +839,11 @@ impl TokenService for MockTokenService {
             iat: jiff::Timestamp::now().as_second(),
             scope: scopes.join(" "),
             cnf,
-            authorization_details: _authorization_details.cloned(),
-            organization: None,
-            realm_access: None,
-            resource_access: None,
-            custom_claims: serde_json::Map::new(),
+            authorization_details: authorization_details.cloned(),
+            organization: extra.organization,
+            realm_access: extra.realm_access,
+            resource_access: extra.resource_access,
+            custom_claims: extra.custom_claims,
         };
         self.access_tokens
             .write()
@@ -979,6 +1002,12 @@ mod tests {
             request_object_encryption_enc: None,
             request_object_encryption_key_encrypted: None,
             request_object_encryption_key_pem: None,
+            tls_client_auth_subject_dn: None,
+            tls_client_auth_san_dns: None,
+            tls_client_auth_san_uri: None,
+            tls_client_auth_san_ip: None,
+            tls_client_auth_san_email: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 

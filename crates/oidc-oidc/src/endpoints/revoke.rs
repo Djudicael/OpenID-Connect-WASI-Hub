@@ -22,7 +22,8 @@ pub async fn revoke_handler(
     headers: HeaderMap,
     axum::extract::Form(mut params): axum::extract::Form<HashMap<String, String>>,
 ) -> Result<Json<Value>, OidcErrorResponse> {
-    let presented_auth_method = detect_presented_client_auth_method(&headers, &params)?;
+    let presented_auth_method =
+        detect_presented_client_auth_method(&headers, &params, &state.mtls)?;
     inject_basic_auth_credentials(&headers, &mut params)?;
 
     let token = params
@@ -41,6 +42,7 @@ pub async fn revoke_handler(
         let endpoint_uri = state.revocation_endpoint_uri();
         let client = authenticate_client_for_endpoint(
             &state,
+            &headers,
             &params,
             &mut conn,
             presented_auth_method,

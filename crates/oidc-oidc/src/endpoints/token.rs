@@ -76,20 +76,24 @@ pub async fn token_handler_with_endpoint_uri(
         use base64::{Engine, engine::general_purpose::STANDARD};
         if let Ok(decoded) = STANDARD.decode(credentials)
             && let Ok(cred_str) = String::from_utf8(decoded)
-            && let Some((client_id, client_secret)) = cred_str.split_once(':')
+            && let Some((raw_id, raw_secret)) = cred_str.split_once(':')
         {
+            let client_id = urlencoding::decode(&raw_id.replace('+', " "))
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| raw_id.to_string());
+            let client_secret = urlencoding::decode(&raw_secret.replace('+', " "))
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| raw_secret.to_string());
             if params
                 .get("client_id")
-                .is_some_and(|provided| provided != client_id)
+                .is_some_and(|provided| provided != &client_id)
             {
                 return Err(OidcError::InvalidClient);
             }
-            params
-                .entry("client_id".to_string())
-                .or_insert_with(|| client_id.to_string());
+            params.entry("client_id".to_string()).or_insert(client_id);
             params
                 .entry("client_secret".to_string())
-                .or_insert_with(|| client_secret.to_string());
+                .or_insert(client_secret);
         }
     }
 
@@ -97,6 +101,9 @@ pub async fn token_handler_with_endpoint_uri(
         .get("grant_type")
         .ok_or(OidcError::InvalidRequest)?
         .as_str();
+
+    // ── Extract optional mTLS client certificate (RFC 8705) ────────────
+    let client_cert = crate::tokens::mtls::extract_client_certificate(&headers, &state.mtls)?;
 
     // ── Single per-request DB connection (stateless, no pool) ───────────
     let mut conn = state.connect().await?;
@@ -108,6 +115,7 @@ pub async fn token_handler_with_endpoint_uri(
         &params,
         presented_auth_method,
         token_endpoint_uri,
+        client_cert.as_ref(),
     )
     .await?;
 
@@ -115,6 +123,15 @@ pub async fn token_handler_with_endpoint_uri(
     if !client.allowed_grant_types.contains(&grant_type.to_string()) {
         return Err(OidcError::UnauthorizedClient);
     }
+
+    // ── Certificate-bound access token thumbprint (RFC 8705 §3.4) ──────
+    let mtls_x5t_s256 = if client.tls_client_certificate_bound_access_tokens {
+        let cert = client_cert.as_ref().ok_or(OidcError::InvalidClient)?;
+        Some(cert.x5t_s256.clone())
+    } else {
+        None
+    };
+    let state = state.with_request_mtls_x5t_s256(mtls_x5t_s256);
 
     // ── DPoP proof verification (RFC 9449) ──────────────────────────────
     let dpop_jkt: Option<String> = if let Some(dpop_header) = headers.get("DPoP") {
@@ -141,7 +158,8 @@ pub async fn token_handler_with_endpoint_uri(
                 .ok_or(OidcError::InvalidRequest)?;
             let code_verifier = params
                 .get("code_verifier")
-                .ok_or(OidcError::InvalidRequest)?;
+                .map(String::as_str)
+                .unwrap_or("");
 
             AuthorizationCodeFlow::execute_with_conn(
                 &state,
@@ -259,6 +277,7 @@ async fn authenticate_client(
     params: &HashMap<String, String>,
     presented_auth_method: PresentedClientAuthMethod,
     token_endpoint_uri: &str,
+    client_cert: Option<&crate::tokens::mtls::ParsedClientCertificate>,
 ) -> Result<(oidc_core::models::Client, String), OidcError> {
     if let Some(assertion) = params.get("client_assertion") {
         if presented_auth_method != PresentedClientAuthMethod::ClientAssertion {
@@ -290,14 +309,12 @@ async fn authenticate_client(
 
         match client.token_endpoint_auth_method.as_str() {
             "private_key_jwt" => {
-                let jwks = client.jwks.as_ref().ok_or_else(|| {
-                    OidcError::InvalidClientAssertion("client has no jwks".into())
-                })?;
+                let jwks = crate::tokens::client_jwks::resolve_client_jwks(&client).await?;
 
                 let now = jiff::Timestamp::now().as_second();
                 JwtTokenService::verify_client_assertion(
                     assertion,
-                    jwks,
+                    &jwks,
                     token_endpoint_uri,
                     &client_id,
                     now,
@@ -391,6 +408,21 @@ async fn authenticate_client(
             {
                 return Err(OidcError::InvalidClient);
             }
+        }
+        "tls_client_auth" => {
+            if presented_auth_method != PresentedClientAuthMethod::None {
+                return Err(OidcError::InvalidClient);
+            }
+            let cert = client_cert.ok_or(OidcError::InvalidClient)?;
+            crate::tokens::mtls::verify_tls_client_auth(&client, cert)?;
+        }
+        "self_signed_tls_client_auth" => {
+            if presented_auth_method != PresentedClientAuthMethod::None {
+                return Err(OidcError::InvalidClient);
+            }
+            let cert = client_cert.ok_or(OidcError::InvalidClient)?;
+            let jwks = crate::tokens::client_jwks::resolve_client_jwks(&client).await?;
+            crate::tokens::mtls::verify_self_signed_tls_client_auth_with_jwks(&jwks, cert)?;
         }
         "private_key_jwt" | "client_secret_jwt" => {
             // These methods must authenticate through the client_assertion path above.

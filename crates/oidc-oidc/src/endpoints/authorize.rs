@@ -325,6 +325,9 @@ async fn authorize_inner(
     realm_name: Option<&str>,
 ) -> Result<AuthorizeResult, (String, String, String)> {
     // Helper to build the correct login URL based on whether a realm is present
+    let authorize_path = realm_name
+        .map(|r| format!("/realms/{r}/protocol/openid-connect/auth"))
+        .unwrap_or_else(|| "/oidc/authorize".to_string());
     let build_login_url = |return_to: &str, state: Option<&String>| {
         let mut url = if let Some(name) = realm_name {
             format!(
@@ -360,6 +363,13 @@ async fn authorize_inner(
 
     // --- Pushed Authorization Request (PAR) resolution ---
     let mut params = params;
+    let original_par_params = params
+        .get("request_uri")
+        .is_some_and(|u| u.starts_with("urn:ietf:params:oauth:request_uri:"))
+        .then(|| params.clone());
+    let used_par = original_par_params.is_some();
+    let is_consent_return = params.contains_key("consent_token");
+    let mut par_id_to_consume: Option<uuid::Uuid> = None;
     if params.contains_key("request") && params.contains_key("request_uri") {
         return Err((
             "/oidc/error".to_string(),
@@ -397,9 +407,7 @@ async fn authorize_inner(
                         )?;
                     }
                     params.remove("request_uri");
-                    let _ = oidc_repository::repositories::par_repo::ParRepo
-                        .mark_used(&mut conn, par.id)
-                        .await;
+                    par_id_to_consume = Some(par.id);
                 }
                 Ok(Some(_)) => {
                     return Err((
@@ -827,14 +835,9 @@ async fn authorize_inner(
     let code_challenge = params.get("code_challenge").cloned();
     let code_challenge_method = params.get("code_challenge_method").cloned();
 
-    if response_type.has_code() {
-        let _cc = code_challenge.as_ref().ok_or_else(|| {
-            (
-                redirect_uri.clone(),
-                "invalid_request".to_string(),
-                "Missing code_challenge".to_string(),
-            )
-        })?;
+    // When a client supplies PKCE parameters, validate that only S256 is used.
+    // Mandatory PKCE is enforced below based on `client.pkce_required`.
+    if response_type.has_code() && code_challenge.is_some() {
         let ccm = code_challenge_method.as_ref().ok_or_else(|| {
             (
                 redirect_uri.clone(),
@@ -942,6 +945,23 @@ async fn authorize_inner(
                 "Resource URI must not exceed 512 characters".to_string(),
             ));
         }
+    }
+
+    if state.require_par && !used_par && !is_consent_return {
+        return Err((
+            redirect_uri.clone(),
+            "invalid_request".to_string(),
+            "Pushed authorization request (request_uri) is required".to_string(),
+        ));
+    }
+    if state.require_par
+        && (!response_type.has_code() || response_type.has_token() || response_type.has_id_token())
+    {
+        return Err((
+            redirect_uri.clone(),
+            "unsupported_response_type".to_string(),
+            "Only response_type=code is permitted when PAR enforcement is enabled".to_string(),
+        ));
     }
 
     if client.pkce_required {
@@ -1103,8 +1123,11 @@ async fn authorize_inner(
                     // Session is too old — require re-authentication.
                     let login_url = build_login_url(
                         &format!(
-                            "/oidc/authorize?{}",
-                            serde_urlencoded::to_string(&params).unwrap_or_default()
+                            "{authorize_path}?{}",
+                            serde_urlencoded::to_string(
+                                original_par_params.as_ref().unwrap_or(&params),
+                            )
+                            .unwrap_or_default()
                         ),
                         state_param.as_ref(),
                     );
@@ -1114,8 +1137,9 @@ async fn authorize_inner(
         } else {
             let login_url = build_login_url(
                 &format!(
-                    "/oidc/authorize?{}",
-                    serde_urlencoded::to_string(&params).unwrap_or_default()
+                    "{authorize_path}?{}",
+                    serde_urlencoded::to_string(original_par_params.as_ref().unwrap_or(&params))
+                        .unwrap_or_default()
                 ),
                 state_param.as_ref(),
             );
@@ -1130,8 +1154,9 @@ async fn authorize_inner(
     } else {
         let login_url = build_login_url(
             &format!(
-                "/oidc/authorize?{}",
-                serde_urlencoded::to_string(&params).unwrap_or_default()
+                "{authorize_path}?{}",
+                serde_urlencoded::to_string(original_par_params.as_ref().unwrap_or(&params))
+                    .unwrap_or_default()
             ),
             state_param.as_ref(),
         );
@@ -1158,8 +1183,11 @@ async fn authorize_inner(
                 }
                 let login_url = build_login_url(
                     &format!(
-                        "/oidc/authorize?{}",
-                        serde_urlencoded::to_string(&params).unwrap_or_default()
+                        "{authorize_path}?{}",
+                        serde_urlencoded::to_string(
+                            original_par_params.as_ref().unwrap_or(&params),
+                        )
+                        .unwrap_or_default()
                     ),
                     state_param.as_ref(),
                 );
@@ -1257,8 +1285,9 @@ async fn authorize_inner(
             // Without prompt=none, redirect to login so the user can select the correct account
             let login_url = build_login_url(
                 &format!(
-                    "/oidc/authorize?{}",
-                    serde_urlencoded::to_string(&params).unwrap_or_default()
+                    "{authorize_path}?{}",
+                    serde_urlencoded::to_string(original_par_params.as_ref().unwrap_or(&params))
+                        .unwrap_or_default()
                 ),
                 state_param.as_ref(),
             );
@@ -1404,8 +1433,9 @@ async fn authorize_inner(
         }
         let login_url = build_login_url(
             &format!(
-                "/oidc/authorize?{}",
-                serde_urlencoded::to_string(&params).unwrap_or_default()
+                "{authorize_path}?{}",
+                serde_urlencoded::to_string(original_par_params.as_ref().unwrap_or(&params))
+                    .unwrap_or_default()
             ),
             state_param.as_ref(),
         );
@@ -1440,6 +1470,14 @@ async fn authorize_inner(
     // --- claims_locales resolution (OIDC Core §5.2) ---
     // Select the best matching locale for the user's claims.
     let resolved_locale = oidc_core::utils::resolve_locale(&user.locale, &claims_locales);
+
+    // Consume PAR request_uri only once authentication & consent have completed
+    // (RFC 9126 §2.2: request_uri may be revisited during login/consent).
+    if let Some(par_id) = par_id_to_consume {
+        let _ = oidc_repository::repositories::par_repo::ParRepo
+            .mark_used(&mut conn, par_id)
+            .await;
+    }
 
     // --- Generate authorization code ---
     let code_value = generate_auth_code().map_err(|e| {
@@ -1606,6 +1644,7 @@ async fn authorize_inner(
                         resource_access: include_access_roles
                             .then(|| role_claims.resource_access.clone())
                             .flatten(),
+                        mtls_x5t_s256: None,
                     }),
                 )
                 .await
@@ -1764,6 +1803,9 @@ async fn authorize_inner(
     if let Some(s) = state_param {
         redirect_fragments.push(format!("state={}", urlencoding::encode(&s)));
     }
+
+    // RFC 9207: OAuth 2.0 Authorization Server Issuer Identification (mandatory in FAPI 2.0)
+    redirect_fragments.push(format!("iss={}", urlencoding::encode(&state.issuer)));
 
     // --- session_state (OIDC Session Management §3) ---
     // Compute session_state = SHA256(client_id + " " + sid + " " + origin) base64url

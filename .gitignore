@@ -13,3 +13,6 @@ front/admin/dist/
 *.pem
 *.key
 test-results/
+
+# Local OIDF Conformance Suite generated test certificates
+deploy/oidf-conformance/.certs/

@@ -340,6 +340,7 @@ pub struct JwtTokenService {
     mldsa65_kid: Option<String>,
     access_token_ttl_secs: i64,
     access_token_algorithm: Algorithm,
+    id_token_algorithm: Algorithm,
     id_token_ttl_secs: i64,
     clock: Arc<dyn Clock>,
 }
@@ -356,6 +357,7 @@ impl Clone for JwtTokenService {
             mldsa65_kid: self.mldsa65_kid.clone(),
             access_token_ttl_secs: self.access_token_ttl_secs,
             access_token_algorithm: self.access_token_algorithm,
+            id_token_algorithm: self.id_token_algorithm,
             id_token_ttl_secs: self.id_token_ttl_secs,
             clock: Arc::clone(&self.clock),
         }
@@ -375,6 +377,7 @@ impl JwtTokenService {
             mldsa65_kid: self.mldsa65_kid.clone(),
             access_token_ttl_secs: self.access_token_ttl_secs,
             access_token_algorithm: self.access_token_algorithm,
+            id_token_algorithm: self.id_token_algorithm,
             id_token_ttl_secs: self.id_token_ttl_secs,
             clock: Arc::clone(&self.clock),
         }
@@ -421,9 +424,13 @@ impl JwtTokenService {
         let (ed_signing_key, ed_kid) = load_ed25519_key_lazy(ed_pem.as_deref())?;
         let (mldsa65_signing_key, mldsa65_kid) = load_optional_mldsa65_key_lazy(None)?;
         let access_token_algorithm = configured_access_token_algorithm()?;
-        if access_token_algorithm == Algorithm::MlDsa65 && mldsa65_signing_key.is_none() {
+        let id_token_algorithm = configured_id_token_algorithm()?;
+        if (access_token_algorithm == Algorithm::MlDsa65
+            || id_token_algorithm == Algorithm::MlDsa65)
+            && mldsa65_signing_key.is_none()
+        {
             return Err(OidcError::Internal(
-                "OIDC_ACCESS_TOKEN_SIGNING_ALG=ML-DSA-65 requires OIDC_MLDSA65_KEY".into(),
+                "ML-DSA-65 signing algorithm requires OIDC_MLDSA65_KEY".into(),
             ));
         }
 
@@ -437,6 +444,7 @@ impl JwtTokenService {
             mldsa65_kid,
             access_token_ttl_secs: 900,
             access_token_algorithm,
+            id_token_algorithm,
             id_token_ttl_secs: 3600,
             clock: Arc::new(oidc_core::traits::clock::SystemClock),
         })
@@ -459,6 +467,7 @@ impl JwtTokenService {
             mldsa65_kid,
             access_token_ttl_secs: 900,
             access_token_algorithm: configured_access_token_algorithm()?,
+            id_token_algorithm: configured_id_token_algorithm()?,
             id_token_ttl_secs: 3600,
             clock,
         })
@@ -516,6 +525,7 @@ impl JwtTokenService {
             mldsa65_kid,
             access_token_ttl_secs: 900,
             access_token_algorithm: configured_access_token_algorithm()?,
+            id_token_algorithm: configured_id_token_algorithm()?,
             id_token_ttl_secs: 3600,
             clock: Arc::new(oidc_core::traits::clock::SystemClock),
         })
@@ -540,6 +550,30 @@ impl JwtTokenService {
     pub fn with_access_token_algorithm(mut self, algorithm: Algorithm) -> Self {
         self.access_token_algorithm = algorithm;
         self
+    }
+
+    /// Override ID-token signing algorithm (e.g. `EdDSA` for FAPI 2.0).
+    pub fn with_id_token_algorithm(mut self, algorithm: Algorithm) -> Self {
+        self.id_token_algorithm = algorithm;
+        self
+    }
+
+    /// Compute an OIDC `at_hash` or `c_hash` using the hash algorithm matching
+    /// the configured ID token signing algorithm (OIDC Core §3.3.2.11 & RFC 8037):
+    /// - `EdDSA` (Ed25519) → left half of SHA-512 (256 bits)
+    /// - `RS256` / `ML-DSA-65` → left half of SHA-256 (128 bits)
+    pub fn compute_token_hash(&self, value: &str) -> String {
+        use sha2::{Digest, Sha256, Sha512};
+        match self.id_token_algorithm {
+            Algorithm::EdDSA => {
+                let hash = Sha512::digest(value.as_bytes());
+                b64_encode(&hash[..hash.len() / 2])
+            }
+            Algorithm::Rs256 | Algorithm::MlDsa65 => {
+                let hash = Sha256::digest(value.as_bytes());
+                b64_encode(&hash[..hash.len() / 2])
+            }
+        }
     }
 
     /// Build a JWKS from public key components (no private key needed).
@@ -1316,6 +1350,16 @@ fn configured_access_token_algorithm() -> Result<Algorithm, OidcError> {
     }
 }
 
+fn configured_id_token_algorithm() -> Result<Algorithm, OidcError> {
+    match std::env::var("OIDC_ID_TOKEN_SIGNING_ALG") {
+        Ok(value) => parse_access_token_algorithm(Some(&value)),
+        Err(std::env::VarError::NotPresent) => parse_access_token_algorithm(None),
+        Err(_) => Err(OidcError::Internal(
+            "invalid OIDC_ID_TOKEN_SIGNING_ALG".into(),
+        )),
+    }
+}
+
 fn load_rsa_key_lazy(pem_override: Option<&str>) -> Result<(LazyRsaKey, String), OidcError> {
     let pem = match pem_override {
         Some(p) => p.to_string(),
@@ -1399,8 +1443,11 @@ impl TokenService for JwtTokenService {
         extra: Option<AccessTokenExtraClaims>,
     ) -> Result<String, OidcError> {
         let now = self.now();
-        let cnf = dpop_jkt.map(|jkt| serde_json::json!({"jkt": jkt}));
         let extra = extra.unwrap_or_default();
+        let cnf = oidc_core::traits::token_service::build_cnf_claim(
+            dpop_jkt,
+            extra.mtls_x5t_s256.as_deref(),
+        );
 
         // Build `aud` per RFC 8707:
         //   - No resource indicators → aud = client_id (string, backward compatible)
@@ -1576,7 +1623,11 @@ impl TokenService for JwtTokenService {
             groups: extra.groups,
             organization: extra.organization,
         };
-        self.encode_jwt(&claims)
+        match self.id_token_algorithm {
+            Algorithm::Rs256 => self.encode_jwt(&claims),
+            Algorithm::EdDSA => self.encode_jwt_eddsa(&claims),
+            Algorithm::MlDsa65 => self.encode_jwt_mldsa65(&claims),
+        }
     }
 }
 

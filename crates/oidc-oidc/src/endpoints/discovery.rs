@@ -29,7 +29,7 @@ pub async fn discovery_handler(state: OidcState) -> Json<Value> {
         .collect();
     let issuer = &state.issuer;
 
-    let m = discovery_map! {
+    let mut m = discovery_map! {
         "issuer" => json!(issuer),
         "authorization_endpoint" => json!(format!("{issuer}/oidc/authorize")),
         "token_endpoint" => json!(format!("{issuer}/oidc/token")),
@@ -38,6 +38,7 @@ pub async fn discovery_handler(state: OidcState) -> Json<Value> {
         "introspection_endpoint" => json!(format!("{issuer}/oidc/introspect")),
         "revocation_endpoint" => json!(format!("{issuer}/oidc/revoke")),
         "pushed_authorization_request_endpoint" => json!(format!("{issuer}/oidc/par")),
+        "require_pushed_authorization_requests" => json!(state.require_par),
         "device_authorization_endpoint" => json!(format!("{issuer}/oidc/device/authorize")),
         "backchannel_authentication_endpoint" => json!(format!("{issuer}/oidc/backchannel-authentication")),
         "backchannel_token_delivery_modes_supported" => json!(["poll", "ping"]),
@@ -61,8 +62,10 @@ pub async fn discovery_handler(state: OidcState) -> Json<Value> {
             ,"urn:openid:params:grant-type:ciba"
         ]),
         "token_endpoint_auth_methods_supported" => json!([
-            "client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt"
+            "client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt",
+            "tls_client_auth", "self_signed_tls_client_auth"
         ]),
+        "tls_client_certificate_bound_access_tokens" => json!(true),
         "token_endpoint_auth_signing_alg_values_supported" => json!(["HS256", "HS384", "HS512", "RS256", "EdDSA", "ML-DSA-65"]),
         "subject_types_supported" => json!(["public", "pairwise"]),
         "id_token_signing_alg_values_supported" => json!(["RS256", "EdDSA", "ML-DSA-65"]),
@@ -96,12 +99,35 @@ pub async fn discovery_handler(state: OidcState) -> Json<Value> {
             "urn:ietf:params:oauth:token-type:id_token"
         ]),
         "code_challenge_methods_supported" => json!(["S256"]),
+        "authorization_response_iss_parameter_supported" => json!(true),
         "resource_parameter_supported" => json!(true),
         "response_modes_supported" => json!([
             "query", "fragment", "form_post", "jwt", "query.jwt", "fragment.jwt", "form_post.jwt"
         ]),
         "authorization_details_types_supported" => json!(["payment_initiation", "account_information", "custom"]),
     };
+
+    if let Some(mtls_base) = state
+        .mtls
+        .mtls_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mtls_base = mtls_base.trim_end_matches('/');
+        m.insert(
+            "mtls_endpoint_aliases".into(),
+            json!({
+                "token_endpoint": format!("{mtls_base}/oidc/token"),
+                "userinfo_endpoint": format!("{mtls_base}/oidc/userinfo"),
+                "introspection_endpoint": format!("{mtls_base}/oidc/introspect"),
+                "revocation_endpoint": format!("{mtls_base}/oidc/revoke"),
+                "pushed_authorization_request_endpoint": format!("{mtls_base}/oidc/par"),
+                "device_authorization_endpoint": format!("{mtls_base}/oidc/device/authorize"),
+                "backchannel_authentication_endpoint": format!("{mtls_base}/oidc/backchannel-authentication"),
+            }),
+        );
+    }
 
     Json(Value::Object(m))
 }
@@ -117,7 +143,7 @@ pub async fn realm_discovery_handler(state: OidcState, realm: String) -> Json<Va
         .map(|rt| rt.to_string())
         .collect();
 
-    let m = discovery_map! {
+    let mut m = discovery_map! {
         "issuer" => json!(realm_base),
         "authorization_endpoint" => json!(format!("{realm_base}/protocol/openid-connect/auth")),
         "token_endpoint" => json!(format!("{realm_base}/protocol/openid-connect/token")),
@@ -126,6 +152,7 @@ pub async fn realm_discovery_handler(state: OidcState, realm: String) -> Json<Va
         "introspection_endpoint" => json!(format!("{realm_base}/protocol/openid-connect/introspect")),
         "revocation_endpoint" => json!(format!("{realm_base}/protocol/openid-connect/revoke")),
         "pushed_authorization_request_endpoint" => json!(format!("{realm_base}/protocol/openid-connect/par")),
+        "require_pushed_authorization_requests" => json!(state.require_par),
         "device_authorization_endpoint" => json!(format!("{realm_base}/protocol/openid-connect/device/authorize")),
         "backchannel_authentication_endpoint" => json!(format!("{realm_base}/protocol/openid-connect/ext/ciba/auth")),
         "backchannel_token_delivery_modes_supported" => json!(["poll", "ping"]),
@@ -149,8 +176,10 @@ pub async fn realm_discovery_handler(state: OidcState, realm: String) -> Json<Va
             ,"urn:openid:params:grant-type:ciba"
         ]),
         "token_endpoint_auth_methods_supported" => json!([
-            "client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt"
+            "client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt",
+            "tls_client_auth", "self_signed_tls_client_auth"
         ]),
+        "tls_client_certificate_bound_access_tokens" => json!(true),
         "token_endpoint_auth_signing_alg_values_supported" => json!(["HS256", "HS384", "HS512", "RS256", "EdDSA", "ML-DSA-65"]),
         "subject_types_supported" => json!(["public", "pairwise"]),
         "id_token_signing_alg_values_supported" => json!(["RS256", "EdDSA", "ML-DSA-65"]),
@@ -184,12 +213,35 @@ pub async fn realm_discovery_handler(state: OidcState, realm: String) -> Json<Va
             "urn:ietf:params:oauth:token-type:id_token"
         ]),
         "code_challenge_methods_supported" => json!(["S256"]),
+        "authorization_response_iss_parameter_supported" => json!(true),
         "resource_parameter_supported" => json!(true),
         "response_modes_supported" => json!([
             "query", "fragment", "form_post", "jwt", "query.jwt", "fragment.jwt", "form_post.jwt"
         ]),
         "authorization_details_types_supported" => json!(["payment_initiation", "account_information", "custom"]),
     };
+
+    if let Some(mtls_base) = state
+        .mtls
+        .mtls_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mtls_realm_base = format!("{}/realms/{}", mtls_base.trim_end_matches('/'), realm);
+        m.insert(
+            "mtls_endpoint_aliases".into(),
+            json!({
+                "token_endpoint": format!("{mtls_realm_base}/protocol/openid-connect/token"),
+                "userinfo_endpoint": format!("{mtls_realm_base}/protocol/openid-connect/userinfo"),
+                "introspection_endpoint": format!("{mtls_realm_base}/protocol/openid-connect/introspect"),
+                "revocation_endpoint": format!("{mtls_realm_base}/protocol/openid-connect/revoke"),
+                "pushed_authorization_request_endpoint": format!("{mtls_realm_base}/protocol/openid-connect/par"),
+                "device_authorization_endpoint": format!("{mtls_realm_base}/protocol/openid-connect/device/authorize"),
+                "backchannel_authentication_endpoint": format!("{mtls_realm_base}/protocol/openid-connect/ext/ciba/auth"),
+            }),
+        );
+    }
 
     Json(Value::Object(m))
 }

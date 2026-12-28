@@ -37,6 +37,12 @@ pub struct OidcState {
         Arc<std::sync::Mutex<HashMap<(uuid::Uuid, String), Arc<JwtTokenService>>>>,
     /// Salt for pairwise subject identifier computation.
     pub pairwise_salt: String,
+    /// Mutual-TLS (RFC 8705) reverse-proxy certificate extraction & alias config.
+    pub mtls: crate::tokens::mtls::MtlsConfig,
+    /// Request-scoped `x5t#S256` thumbprint for binding newly issued access tokens.
+    pub request_mtls_x5t_s256: Option<String>,
+    /// Enforce Pushed Authorization Requests (RFC 9126) and `response_type=code` (FAPI 2.0).
+    pub require_par: bool,
 }
 
 impl OidcState {
@@ -52,6 +58,14 @@ impl OidcState {
     pub fn with_issuer(&self, issuer: impl Into<String>) -> Self {
         let mut cloned = self.clone();
         cloned.issuer = issuer.into();
+        cloned
+    }
+
+    /// Return a clone of this state carrying the request's mTLS certificate thumbprint
+    /// for certificate-bound access token issuance (RFC 8705 §3).
+    pub fn with_request_mtls_x5t_s256(&self, x5t_s256: Option<String>) -> Self {
+        let mut cloned = self.clone();
+        cloned.request_mtls_x5t_s256 = x5t_s256;
         cloned
     }
 
@@ -479,6 +493,9 @@ mod tests {
             previous_encryption_keys: Vec::new(),
             realm_token_services: Arc::new(Mutex::new(HashMap::new())),
             pairwise_salt: "test-pairwise-salt".to_string(),
+            mtls: crate::tokens::mtls::MtlsConfig::default(),
+            request_mtls_x5t_s256: None,
+            require_par: false,
         }
     }
 

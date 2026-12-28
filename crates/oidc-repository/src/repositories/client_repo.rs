@@ -37,7 +37,10 @@ const CLIENT_COLUMNS: &str = r#"
     id_token_encrypted_response_alg, id_token_encrypted_response_enc,
     id_token_encryption_key_encrypted, id_token_encryption_key_pem,
     request_object_encryption_alg, request_object_encryption_enc,
-    request_object_encryption_key_encrypted, request_object_encryption_key_pem
+    request_object_encryption_key_encrypted, request_object_encryption_key_pem,
+    tls_client_auth_subject_dn, tls_client_auth_san_dns,
+    tls_client_auth_san_uri, tls_client_auth_san_ip,
+    tls_client_auth_san_email, tls_client_certificate_bound_access_tokens
 "#;
 
 impl ClientRepo {
@@ -109,8 +112,11 @@ impl ClientRepo {
                 id_token_encrypted_response_alg, id_token_encrypted_response_enc,
                 id_token_encryption_key_encrypted, id_token_encryption_key_pem,
                 request_object_encryption_alg, request_object_encryption_enc,
-                request_object_encryption_key_encrypted, request_object_encryption_key_pem
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+                request_object_encryption_key_encrypted, request_object_encryption_key_pem,
+                tls_client_auth_subject_dn, tls_client_auth_san_dns,
+                tls_client_auth_san_uri, tls_client_auth_san_ip,
+                tls_client_auth_san_email, tls_client_certificate_bound_access_tokens
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38)
         "#;
         let client_type_str = match entity.client_type {
             ClientType::Confidential => "confidential",
@@ -151,6 +157,12 @@ impl ClientRepo {
                 &entity.request_object_encryption_enc,
                 &entity.request_object_encryption_key_encrypted,
                 &entity.request_object_encryption_key_pem,
+                &entity.tls_client_auth_subject_dn,
+                &entity.tls_client_auth_san_dns,
+                &entity.tls_client_auth_san_uri,
+                &entity.tls_client_auth_san_ip,
+                &entity.tls_client_auth_san_email,
+                &entity.tls_client_certificate_bound_access_tokens,
             ],
         )
         .await
@@ -192,8 +204,14 @@ impl ClientRepo {
                 request_object_encryption_enc = $28,
                 request_object_encryption_key_encrypted = $29,
                 request_object_encryption_key_pem = $30,
+                tls_client_auth_subject_dn = $31,
+                tls_client_auth_san_dns = $32,
+                tls_client_auth_san_uri = $33,
+                tls_client_auth_san_ip = $34,
+                tls_client_auth_san_email = $35,
+                tls_client_certificate_bound_access_tokens = $36,
                 updated_at = NOW()
-            WHERE id = $31 AND deleted_at IS NULL
+            WHERE id = $37 AND deleted_at IS NULL
         "#;
         let client_type_str = match entity.client_type {
             ClientType::Confidential => "confidential",
@@ -232,6 +250,12 @@ impl ClientRepo {
                 &entity.request_object_encryption_enc,
                 &entity.request_object_encryption_key_encrypted,
                 &entity.request_object_encryption_key_pem,
+                &entity.tls_client_auth_subject_dn,
+                &entity.tls_client_auth_san_dns,
+                &entity.tls_client_auth_san_uri,
+                &entity.tls_client_auth_san_ip,
+                &entity.tls_client_auth_san_email,
+                &entity.tls_client_certificate_bound_access_tokens,
                 &entity.id,
             ],
         )
@@ -402,6 +426,12 @@ impl ClientRepo {
             request_object_encryption_enc: mapper::opt_string(row, 30)?,
             request_object_encryption_key_encrypted: mapper::opt_string(row, 31)?,
             request_object_encryption_key_pem: mapper::opt_string(row, 32)?,
+            tls_client_auth_subject_dn: mapper::opt_string(row, 33)?,
+            tls_client_auth_san_dns: mapper::opt_string(row, 34)?,
+            tls_client_auth_san_uri: mapper::opt_string(row, 35)?,
+            tls_client_auth_san_ip: mapper::opt_string(row, 36)?,
+            tls_client_auth_san_email: mapper::opt_string(row, 37)?,
+            tls_client_certificate_bound_access_tokens: mapper::bool_(row, 38)?,
         })
     }
 }

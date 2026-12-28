@@ -86,6 +86,24 @@ pub struct Client {
     pub request_object_encryption_key_encrypted: Option<String>,
     /// Client's RSA public key for JWE "RSA-OAEP-256" encryption of request objects (PEM format).
     pub request_object_encryption_key_pem: Option<String>,
+    /// RFC 8705 §2.1.2: Expected certificate subject DN for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_subject_dn: Option<String>,
+    /// RFC 8705 §2.1.2: Expected SAN dNSName for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_san_dns: Option<String>,
+    /// RFC 8705 §2.1.2: Expected SAN uniformResourceIdentifier for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_san_uri: Option<String>,
+    /// RFC 8705 §2.1.2: Expected SAN iPAddress for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_san_ip: Option<String>,
+    /// RFC 8705 §2.1.2: Expected SAN rfc822Name (email) for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_san_email: Option<String>,
+    /// RFC 8705 §3.4: Bind issued access tokens to the client's X.509 certificate (`cnf.x5t#S256`).
+    #[serde(default)]
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 impl std::fmt::Debug for Client {
@@ -155,6 +173,12 @@ mod tests {
             request_object_encryption_enc: None,
             request_object_encryption_key_encrypted: None,
             request_object_encryption_key_pem: None,
+            tls_client_auth_subject_dn: None,
+            tls_client_auth_san_dns: None,
+            tls_client_auth_san_uri: None,
+            tls_client_auth_san_ip: None,
+            tls_client_auth_san_email: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 
@@ -198,6 +222,27 @@ impl Client {
                     uri
                 )));
             }
+        }
+        // RFC 8705 §2.1.2: a client MUST NOT specify more than one tls_client_auth_* metadata field.
+        let mtls_subject_count = [
+            self.tls_client_auth_subject_dn.as_deref(),
+            self.tls_client_auth_san_dns.as_deref(),
+            self.tls_client_auth_san_uri.as_deref(),
+            self.tls_client_auth_san_ip.as_deref(),
+            self.tls_client_auth_san_email.as_deref(),
+        ]
+        .into_iter()
+        .filter(|v| v.is_some_and(|s| !s.trim().is_empty()))
+        .count();
+        if mtls_subject_count > 1 {
+            return Err(OidcError::InvalidInput(
+                "at most one tls_client_auth_* subject identifier may be configured".into(),
+            ));
+        }
+        if self.token_endpoint_auth_method == "tls_client_auth" && mtls_subject_count == 0 {
+            return Err(OidcError::InvalidInput(
+                "tls_client_auth requires exactly one tls_client_auth_* subject identifier".into(),
+            ));
         }
         Ok(())
     }

@@ -86,6 +86,7 @@ pub async fn list(
         "sector_identifier_uri": c.sector_identifier_uri,
         "token_endpoint_auth_method": c.token_endpoint_auth_method,
         "jwks_uri": c.jwks_uri,
+        "jwks": c.jwks,
         "request_uris": c.request_uris,
         "frontchannel_logout_uri": c.frontchannel_logout_uri,
         "frontchannel_logout_session_required": c.frontchannel_logout_session_required,
@@ -97,6 +98,12 @@ pub async fn list(
         "id_token_encrypted_response_enc": c.id_token_encrypted_response_enc,
         "request_object_encryption_alg": c.request_object_encryption_alg,
         "request_object_encryption_enc": c.request_object_encryption_enc,
+        "tls_client_auth_subject_dn": c.tls_client_auth_subject_dn,
+        "tls_client_auth_san_dns": c.tls_client_auth_san_dns,
+        "tls_client_auth_san_uri": c.tls_client_auth_san_uri,
+        "tls_client_auth_san_ip": c.tls_client_auth_san_ip,
+        "tls_client_auth_san_email": c.tls_client_auth_san_email,
+        "tls_client_certificate_bound_access_tokens": c.tls_client_certificate_bound_access_tokens,
     })).collect();
     Json(json!({"items": rows, "total": total})).into_response()
 }
@@ -129,6 +136,7 @@ pub async fn get(
             "sector_identifier_uri": c.sector_identifier_uri,
             "token_endpoint_auth_method": c.token_endpoint_auth_method,
             "jwks_uri": c.jwks_uri,
+            "jwks": c.jwks,
             "request_uris": c.request_uris,
             "frontchannel_logout_uri": c.frontchannel_logout_uri,
             "frontchannel_logout_session_required": c.frontchannel_logout_session_required,
@@ -140,6 +148,12 @@ pub async fn get(
             "id_token_encrypted_response_enc": c.id_token_encrypted_response_enc,
             "request_object_encryption_alg": c.request_object_encryption_alg,
             "request_object_encryption_enc": c.request_object_encryption_enc,
+            "tls_client_auth_subject_dn": c.tls_client_auth_subject_dn,
+            "tls_client_auth_san_dns": c.tls_client_auth_san_dns,
+            "tls_client_auth_san_uri": c.tls_client_auth_san_uri,
+            "tls_client_auth_san_ip": c.tls_client_auth_san_ip,
+            "tls_client_auth_san_email": c.tls_client_auth_san_email,
+            "tls_client_certificate_bound_access_tokens": c.tls_client_certificate_bound_access_tokens,
         })).into_response(),
         Ok(None) => not_found(),
         Err(e) => {
@@ -179,6 +193,12 @@ pub struct CreateRequest {
     request_object_encryption_alg: Option<String>,
     request_object_encryption_enc: Option<String>,
     request_object_encryption_key_pem: Option<String>,
+    tls_client_auth_subject_dn: Option<String>,
+    tls_client_auth_san_dns: Option<String>,
+    tls_client_auth_san_uri: Option<String>,
+    tls_client_auth_san_ip: Option<String>,
+    tls_client_auth_san_email: Option<String>,
+    tls_client_certificate_bound_access_tokens: Option<bool>,
 }
 
 pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String) -> Response {
@@ -292,7 +312,26 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
         request_object_encryption_enc: req.request_object_encryption_enc,
         request_object_encryption_key_encrypted: None,
         request_object_encryption_key_pem: req.request_object_encryption_key_pem,
+        tls_client_auth_subject_dn: req
+            .tls_client_auth_subject_dn
+            .filter(|s| !s.trim().is_empty()),
+        tls_client_auth_san_dns: req.tls_client_auth_san_dns.filter(|s| !s.trim().is_empty()),
+        tls_client_auth_san_uri: req.tls_client_auth_san_uri.filter(|s| !s.trim().is_empty()),
+        tls_client_auth_san_ip: req.tls_client_auth_san_ip.filter(|s| !s.trim().is_empty()),
+        tls_client_auth_san_email: req
+            .tls_client_auth_san_email
+            .filter(|s| !s.trim().is_empty()),
+        tls_client_certificate_bound_access_tokens: req
+            .tls_client_certificate_bound_access_tokens
+            .unwrap_or(false),
     };
+    if let Err(e) = client.validate() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
     if let Err(e) =
         oidc_oidc::client_policies::enforce(&mut conn, &client, ClientRegistrationContext::Admin)
             .await
@@ -325,6 +364,7 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
         "sector_identifier_uri": client.sector_identifier_uri,
         "token_endpoint_auth_method": client.token_endpoint_auth_method,
         "jwks_uri": client.jwks_uri,
+        "jwks": client.jwks,
         "request_uris": client.request_uris,
         "frontchannel_logout_uri": client.frontchannel_logout_uri,
         "frontchannel_logout_session_required": client.frontchannel_logout_session_required,
@@ -336,6 +376,12 @@ pub async fn create(State(state): State<AppState>, auth: AdminAuth, body: String
         "id_token_encrypted_response_enc": client.id_token_encrypted_response_enc,
         "request_object_encryption_alg": client.request_object_encryption_alg,
         "request_object_encryption_enc": client.request_object_encryption_enc,
+        "tls_client_auth_subject_dn": client.tls_client_auth_subject_dn,
+        "tls_client_auth_san_dns": client.tls_client_auth_san_dns,
+        "tls_client_auth_san_uri": client.tls_client_auth_san_uri,
+        "tls_client_auth_san_ip": client.tls_client_auth_san_ip,
+        "tls_client_auth_san_email": client.tls_client_auth_san_email,
+        "tls_client_certificate_bound_access_tokens": client.tls_client_certificate_bound_access_tokens,
     });
     if let Some(secret) = plain_secret {
         resp["client_secret"] = json!(secret);
@@ -370,6 +416,12 @@ pub struct UpdateRequest {
     request_object_encryption_alg: Option<String>,
     request_object_encryption_enc: Option<String>,
     request_object_encryption_key_pem: Option<String>,
+    tls_client_auth_subject_dn: Option<String>,
+    tls_client_auth_san_dns: Option<String>,
+    tls_client_auth_san_uri: Option<String>,
+    tls_client_auth_san_ip: Option<String>,
+    tls_client_auth_san_email: Option<String>,
+    tls_client_certificate_bound_access_tokens: Option<bool>,
 }
 
 pub async fn update(
@@ -448,7 +500,7 @@ pub async fn update(
         client.jwks_uri = Some(v);
     }
     if let Some(v) = req.jwks {
-        client.jwks = Some(v);
+        client.jwks = if v.is_null() { None } else { Some(v) };
     }
     if let Some(v) = req.request_uris {
         client.request_uris = v;
@@ -488,6 +540,31 @@ pub async fn update(
     }
     if let Some(v) = req.request_object_encryption_key_pem {
         client.request_object_encryption_key_pem = Some(v);
+    }
+    if let Some(v) = req.tls_client_auth_subject_dn {
+        client.tls_client_auth_subject_dn = (!v.trim().is_empty()).then_some(v);
+    }
+    if let Some(v) = req.tls_client_auth_san_dns {
+        client.tls_client_auth_san_dns = (!v.trim().is_empty()).then_some(v);
+    }
+    if let Some(v) = req.tls_client_auth_san_uri {
+        client.tls_client_auth_san_uri = (!v.trim().is_empty()).then_some(v);
+    }
+    if let Some(v) = req.tls_client_auth_san_ip {
+        client.tls_client_auth_san_ip = (!v.trim().is_empty()).then_some(v);
+    }
+    if let Some(v) = req.tls_client_auth_san_email {
+        client.tls_client_auth_san_email = (!v.trim().is_empty()).then_some(v);
+    }
+    if let Some(v) = req.tls_client_certificate_bound_access_tokens {
+        client.tls_client_certificate_bound_access_tokens = v;
+    }
+    if let Err(e) = client.validate() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
     }
     if let Err(e) =
         oidc_oidc::client_policies::enforce(&mut conn, &client, ClientRegistrationContext::Admin)

@@ -51,7 +51,12 @@ pub async fn par_handler(
     }
 
     // ── Client authentication ──────────────────────────────────────────
-    let client = authenticate_client_par(&state, &params).await?;
+    let client = authenticate_client_par(&state, &headers, &params).await?;
+
+    // RFC 9126 §2.1: The `request_uri` parameter MUST NOT be provided to the PAR endpoint.
+    if params.contains_key("request_uri") {
+        return Err(OidcError::InvalidRequest);
+    }
 
     // Resolve realm (needed for the PAR record)
     let realm_id = if client.realm_id.is_nil() {
@@ -105,6 +110,7 @@ pub async fn par_handler(
 /// Authenticate the client at the PAR endpoint.
 async fn authenticate_client_par(
     state: &OidcState,
+    headers: &axum::http::HeaderMap,
     params: &HashMap<String, String>,
 ) -> Result<oidc_core::models::Client, OidcError> {
     if let Some(assertion) = params.get("client_assertion") {
@@ -130,15 +136,13 @@ async fn authenticate_client_par(
 
         match client.token_endpoint_auth_method.as_str() {
             "private_key_jwt" => {
-                let jwks = client.jwks.as_ref().ok_or_else(|| {
-                    OidcError::InvalidClientAssertion("client has no jwks".into())
-                })?;
+                let jwks = crate::tokens::client_jwks::resolve_client_jwks(&client).await?;
 
                 let token_endpoint = state.par_endpoint_uri();
                 let now = jiff::Timestamp::now().as_second();
                 JwtTokenService::verify_client_assertion(
                     assertion,
-                    jwks,
+                    &jwks,
                     &token_endpoint,
                     &client_id,
                     now,
@@ -194,6 +198,23 @@ async fn authenticate_client_par(
 
     if !client.enabled {
         return Err(OidcError::InvalidClient);
+    }
+
+    match client.token_endpoint_auth_method.as_str() {
+        "tls_client_auth" => {
+            let cert = crate::tokens::mtls::extract_client_certificate(headers, &state.mtls)?
+                .ok_or(OidcError::InvalidClient)?;
+            crate::tokens::mtls::verify_tls_client_auth(&client, &cert)?;
+            return Ok(client);
+        }
+        "self_signed_tls_client_auth" => {
+            let cert = crate::tokens::mtls::extract_client_certificate(headers, &state.mtls)?
+                .ok_or(OidcError::InvalidClient)?;
+            let jwks = crate::tokens::client_jwks::resolve_client_jwks(&client).await?;
+            crate::tokens::mtls::verify_self_signed_tls_client_auth_with_jwks(&jwks, &cert)?;
+            return Ok(client);
+        }
+        _ => {}
     }
 
     if let Some(ref hash) = client.client_secret_hash {

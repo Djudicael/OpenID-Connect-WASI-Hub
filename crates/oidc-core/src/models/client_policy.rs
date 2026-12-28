@@ -71,6 +71,8 @@ pub enum ClientPolicyExecutor {
         maximum: u32,
     },
     RequirePairwiseSubject,
+    RequireCertificateBoundAccessTokens,
+    Fapi2SecurityProfile,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -372,8 +374,79 @@ fn executor_violation(
                 "pairwise subject identifiers are required".into(),
             ))
         }
+        ClientPolicyExecutor::RequireCertificateBoundAccessTokens
+            if !client.tls_client_certificate_bound_access_tokens =>
+        {
+            Some((
+                "require_certificate_bound_access_tokens",
+                "mTLS certificate-bound access tokens (cnf.x5t#S256) are required".into(),
+            ))
+        }
+        ClientPolicyExecutor::Fapi2SecurityProfile => fapi2_violation(client),
         _ => None,
     }
+}
+
+fn fapi2_violation(client: &Client) -> Option<(&'static str, String)> {
+    if client.client_type != ClientType::Confidential {
+        return Some((
+            "fapi2_security_profile",
+            "FAPI 2.0 requires confidential clients".into(),
+        ));
+    }
+    if !client.pkce_required {
+        return Some((
+            "fapi2_security_profile",
+            "FAPI 2.0 requires PKCE (S256)".into(),
+        ));
+    }
+    if !matches!(
+        client.token_endpoint_auth_method.as_str(),
+        "private_key_jwt" | "tls_client_auth" | "self_signed_tls_client_auth"
+    ) {
+        return Some((
+            "fapi2_security_profile",
+            format!(
+                "FAPI 2.0 requires private_key_jwt, tls_client_auth, or self_signed_tls_client_auth (got '{}')",
+                client.token_endpoint_auth_method
+            ),
+        ));
+    }
+    if matches!(
+        client.token_endpoint_auth_method.as_str(),
+        "tls_client_auth" | "self_signed_tls_client_auth"
+    ) && !client.tls_client_certificate_bound_access_tokens
+    {
+        return Some((
+            "fapi2_security_profile",
+            "FAPI 2.0 requires certificate-bound access tokens for mTLS clients".into(),
+        ));
+    }
+    for uri in &client.redirect_uris {
+        let Ok(parsed) = url::Url::parse(uri) else {
+            return Some((
+                "fapi2_security_profile",
+                format!("FAPI 2.0 redirect URI '{uri}' is not a valid absolute URL"),
+            ));
+        };
+        if parsed.scheme() != "https" {
+            return Some((
+                "fapi2_security_profile",
+                format!("FAPI 2.0 requires HTTPS redirect URIs (got '{uri}')"),
+            ));
+        }
+    }
+    if client
+        .allowed_grant_types
+        .iter()
+        .any(|g| g == "password" || g == "implicit")
+    {
+        return Some((
+            "fapi2_security_profile",
+            "FAPI 2.0 forbids legacy password and implicit grant types".into(),
+        ));
+    }
+    None
 }
 
 fn glob_matches(pattern: &str, value: &str) -> bool {
@@ -439,6 +512,12 @@ mod tests {
             request_object_encryption_enc: None,
             request_object_encryption_key_encrypted: None,
             request_object_encryption_key_pem: None,
+            tls_client_auth_subject_dn: None,
+            tls_client_auth_san_dns: None,
+            tls_client_auth_san_uri: None,
+            tls_client_auth_san_ip: None,
+            tls_client_auth_san_email: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
     #[test]
@@ -513,5 +592,59 @@ mod tests {
     fn glob_matching_is_anchored() {
         assert!(glob_matches("mobile-*-prod", "mobile-ios-prod"));
         assert!(!glob_matches("mobile-*", "x-mobile-ios"));
+    }
+
+    #[test]
+    fn fapi2_profile_enforces_confidential_pkce_https_and_mtls_binding() {
+        let mut c = client();
+        c.client_type = ClientType::Confidential;
+        c.pkce_required = true;
+        c.redirect_uris = vec!["https://fapi.example.com/cb".into()];
+        c.token_endpoint_auth_method = "client_secret_basic".into();
+        c.allowed_grant_types = vec!["authorization_code".into()];
+
+        let now = Timestamp::now();
+        let profile = ClientPolicyProfile {
+            id: Uuid::now_v7(),
+            realm_id: c.realm_id,
+            name: "FAPI 2.0".into(),
+            description: None,
+            executors: vec![
+                ClientPolicyExecutor::Fapi2SecurityProfile,
+                ClientPolicyExecutor::RequireCertificateBoundAccessTokens,
+            ],
+            created_at: now,
+            updated_at: now,
+        };
+        let policy = ClientPolicy {
+            id: Uuid::now_v7(),
+            realm_id: c.realm_id,
+            name: "Enforce FAPI 2.0".into(),
+            description: None,
+            enabled: true,
+            priority: 1,
+            conditions: vec![ClientPolicyCondition::Always],
+            profile_ids: vec![profile.id],
+            created_at: now,
+            updated_at: now,
+        };
+
+        let rejected = evaluate_client_policies(
+            &c,
+            ClientRegistrationContext::Admin,
+            std::slice::from_ref(&policy),
+            std::slice::from_ref(&profile),
+        );
+        assert!(!rejected.allowed);
+        assert_eq!(rejected.violations.len(), 2);
+
+        c.token_endpoint_auth_method = "tls_client_auth".into();
+        c.tls_client_certificate_bound_access_tokens = true;
+        let allowed =
+            evaluate_client_policies(&c, ClientRegistrationContext::Admin, &[policy], &[profile]);
+        assert!(
+            allowed.allowed,
+            "expected FAPI 2.0 client to pass: {allowed:?}"
+        );
     }
 }

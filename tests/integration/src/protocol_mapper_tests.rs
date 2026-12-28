@@ -56,6 +56,12 @@ async fn assigned_client_scopes_resolve_defaults_and_protocol_claims() {
         request_object_encryption_enc: None,
         request_object_encryption_key_encrypted: None,
         request_object_encryption_key_pem: None,
+        tls_client_auth_subject_dn: None,
+        tls_client_auth_san_dns: None,
+        tls_client_auth_san_uri: None,
+        tls_client_auth_san_ip: None,
+        tls_client_auth_san_email: None,
+        tls_client_certificate_bound_access_tokens: false,
     };
     ClientRepo.create(&mut conn, &client).await.unwrap();
     let scope = Scope {

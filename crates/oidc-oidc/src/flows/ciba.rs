@@ -120,6 +120,7 @@ impl CibaFlow {
                         resource_access: include_roles
                             .then(|| roles.resource_access.clone())
                             .flatten(),
+                        mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                     }),
                 )
                 .await?;

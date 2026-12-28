@@ -82,6 +82,7 @@ impl ClientCredentialsFlow {
                 Some(AccessTokenExtraClaims {
                     custom_claims: mapped_claims.access_token,
                     additional_audiences: mapped_claims.access_audiences,
+                    mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                     ..Default::default()
                 }),
             )

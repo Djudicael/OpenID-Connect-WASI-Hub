@@ -16,13 +16,15 @@ use crate::state::OidcState;
 const SUPPORTED_GRANT_TYPES: &[&str] =
     &["authorization_code", "client_credentials", "refresh_token"];
 
-/// Supported token endpoint authentication methods per RFC 7591.
+/// Supported token endpoint authentication methods per RFC 7591 & RFC 8705.
 const SUPPORTED_AUTH_METHODS: &[&str] = &[
     "none",
     "client_secret_basic",
     "client_secret_post",
     "client_secret_jwt",
     "private_key_jwt",
+    "tls_client_auth",
+    "self_signed_tls_client_auth",
 ];
 
 /// Request body for dynamic client registration (RFC 7591).
@@ -56,6 +58,24 @@ pub struct RegisterClientRequest {
     pub request_object_encryption_enc: Option<String>,
     /// Client's RSA public key PEM for JWE RSA-OAEP-256 encryption of request objects (optional).
     pub request_object_encryption_key_pem: Option<String>,
+    /// RFC 8705 §2.1.2: Expected certificate subject DN for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_subject_dn: Option<String>,
+    /// RFC 8705 §2.1.2: Expected SAN dNSName for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_san_dns: Option<String>,
+    /// RFC 8705 §2.1.2: Expected SAN uniformResourceIdentifier for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_san_uri: Option<String>,
+    /// RFC 8705 §2.1.2: Expected SAN iPAddress for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_san_ip: Option<String>,
+    /// RFC 8705 §2.1.2: Expected SAN rfc822Name (email) for `tls_client_auth`.
+    #[serde(default)]
+    pub tls_client_auth_san_email: Option<String>,
+    /// RFC 8705 §3.4: Bind issued access tokens to the client's X.509 certificate.
+    #[serde(default)]
+    pub tls_client_certificate_bound_access_tokens: bool,
 }
 
 /// Validate a single redirect URI per RFC 7591 §2:
@@ -126,10 +146,42 @@ fn validate_registration_request(req: &RegisterClientRequest) -> Result<(), Oidc
         )));
     }
 
-    // For private_key_jwt, jwks must be present (jwks_uri fetching is not yet supported)
-    if req.token_endpoint_auth_method == "private_key_jwt" && req.jwks.is_none() {
+    // For private_key_jwt and self_signed_tls_client_auth, either jwks or jwks_uri must be present
+    let has_jwks_uri = req
+        .jwks_uri
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if matches!(
+        req.token_endpoint_auth_method.as_str(),
+        "private_key_jwt" | "self_signed_tls_client_auth"
+    ) && req.jwks.is_none()
+        && !has_jwks_uri
+    {
+        return Err(OidcError::InvalidInput(format!(
+            "jwks or jwks_uri is required when token_endpoint_auth_method is {}",
+            req.token_endpoint_auth_method
+        )));
+    }
+
+    // RFC 8705 §2.1.2: at most one tls_client_auth_* metadata field
+    let mtls_subject_count = [
+        req.tls_client_auth_subject_dn.as_deref(),
+        req.tls_client_auth_san_dns.as_deref(),
+        req.tls_client_auth_san_uri.as_deref(),
+        req.tls_client_auth_san_ip.as_deref(),
+        req.tls_client_auth_san_email.as_deref(),
+    ]
+    .into_iter()
+    .filter(|v| v.is_some_and(|s| !s.trim().is_empty()))
+    .count();
+    if mtls_subject_count > 1 {
         return Err(OidcError::InvalidInput(
-            "jwks is required when token_endpoint_auth_method is private_key_jwt".into(),
+            "at most one tls_client_auth_* subject identifier may be configured".into(),
+        ));
+    }
+    if req.token_endpoint_auth_method == "tls_client_auth" && mtls_subject_count == 0 {
+        return Err(OidcError::InvalidInput(
+            "tls_client_auth requires exactly one tls_client_auth_* subject identifier".into(),
         ));
     }
 
@@ -197,6 +249,9 @@ pub async fn register_handler(
                 Some(encrypted),
             )
         }
+        "tls_client_auth" | "self_signed_tls_client_auth" | "private_key_jwt" => {
+            (ClientType::Confidential, None, None, None)
+        }
         _ => (ClientType::Public, None, None, None),
     };
 
@@ -240,6 +295,12 @@ pub async fn register_handler(
         request_object_encryption_enc: req.request_object_encryption_enc,
         request_object_encryption_key_encrypted: None, // Will be set if dir is used
         request_object_encryption_key_pem: req.request_object_encryption_key_pem,
+        tls_client_auth_subject_dn: req.tls_client_auth_subject_dn,
+        tls_client_auth_san_dns: req.tls_client_auth_san_dns,
+        tls_client_auth_san_uri: req.tls_client_auth_san_uri,
+        tls_client_auth_san_ip: req.tls_client_auth_san_ip,
+        tls_client_auth_san_email: req.tls_client_auth_san_email,
+        tls_client_certificate_bound_access_tokens: req.tls_client_certificate_bound_access_tokens,
     };
 
     crate::client_policies::enforce(&mut conn, &client, ClientRegistrationContext::Dynamic).await?;
@@ -275,6 +336,24 @@ pub async fn register_handler(
     if let Some(ref enc) = client.request_object_encryption_enc {
         response["request_object_encryption_enc"] = json!(enc);
     }
+    if let Some(ref dn) = client.tls_client_auth_subject_dn {
+        response["tls_client_auth_subject_dn"] = json!(dn);
+    }
+    if let Some(ref dns) = client.tls_client_auth_san_dns {
+        response["tls_client_auth_san_dns"] = json!(dns);
+    }
+    if let Some(ref uri) = client.tls_client_auth_san_uri {
+        response["tls_client_auth_san_uri"] = json!(uri);
+    }
+    if let Some(ref ip) = client.tls_client_auth_san_ip {
+        response["tls_client_auth_san_ip"] = json!(ip);
+    }
+    if let Some(ref email) = client.tls_client_auth_san_email {
+        response["tls_client_auth_san_email"] = json!(email);
+    }
+    if client.tls_client_certificate_bound_access_tokens {
+        response["tls_client_certificate_bound_access_tokens"] = json!(true);
+    }
 
     Ok(Json(response))
 }
@@ -298,6 +377,12 @@ mod tests {
             request_object_encryption_alg: None,
             request_object_encryption_enc: None,
             request_object_encryption_key_pem: None,
+            tls_client_auth_subject_dn: None,
+            tls_client_auth_san_dns: None,
+            tls_client_auth_san_uri: None,
+            tls_client_auth_san_ip: None,
+            tls_client_auth_san_email: None,
+            tls_client_certificate_bound_access_tokens: false,
         }
     }
 
@@ -400,17 +485,41 @@ mod tests {
         let mut req = valid_request();
         req.token_endpoint_auth_method = "private_key_jwt".into();
         let err = validate_registration_request(&req).unwrap_err();
-        assert!(matches!(err, OidcError::InvalidInput(ref s) if s.contains("jwks is required")));
+        assert!(
+            matches!(err, OidcError::InvalidInput(ref s) if s.contains("jwks or jwks_uri is required"))
+        );
+
+        req.jwks_uri = Some("https://client.example.com/.well-known/jwks.json".into());
+        assert!(validate_registration_request(&req).is_ok());
     }
 
     #[test]
     fn test_validate_unsupported_auth_method() {
         let mut req = valid_request();
-        req.token_endpoint_auth_method = "tls_client_auth".into();
+        req.token_endpoint_auth_method = "unsupported_auth_method".into();
         let err = validate_registration_request(&req).unwrap_err();
         assert!(
             matches!(err, OidcError::InvalidInput(ref s) if s.contains("unsupported token_endpoint_auth_method"))
         );
+    }
+
+    #[test]
+    fn test_validate_mtls_auth_methods() {
+        let mut req = valid_request();
+        req.token_endpoint_auth_method = "tls_client_auth".into();
+        assert!(validate_registration_request(&req).is_err());
+
+        req.tls_client_auth_subject_dn = Some("CN=client-a".into());
+        assert!(validate_registration_request(&req).is_ok());
+
+        req.tls_client_auth_san_dns = Some("client-a.internal".into());
+        assert!(validate_registration_request(&req).is_err());
+
+        let mut self_signed = valid_request();
+        self_signed.token_endpoint_auth_method = "self_signed_tls_client_auth".into();
+        assert!(validate_registration_request(&self_signed).is_err());
+        self_signed.jwks = Some(json!({"keys": []}));
+        assert!(validate_registration_request(&self_signed).is_ok());
     }
 
     #[test]

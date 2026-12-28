@@ -27,6 +27,65 @@ pub async fn userinfo_handler(
     authorization: Option<axum::http::HeaderValue>,
     dpop_header: Option<axum::http::HeaderValue>,
 ) -> Response {
+    let mut headers = axum::http::HeaderMap::new();
+    if let Some(auth) = authorization {
+        headers.insert(header::AUTHORIZATION, auth);
+    }
+    if let Some(dpop) = dpop_header {
+        headers.insert("DPoP", dpop);
+    }
+    userinfo_handler_with_headers(State(state), headers).await
+}
+
+/// POST UserInfo endpoint handler (OIDC Core §5.3.1 / RFC 6750 §2.2).
+///
+/// Accepts the Bearer access token either in the `Authorization` header or as
+/// the `access_token` form-urlencoded body parameter (never both).
+pub async fn userinfo_post_handler(
+    State(state): State<OidcState>,
+    mut headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let body_token = if !body.is_empty()
+        && headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| {
+                ct.to_ascii_lowercase()
+                    .starts_with("application/x-www-form-urlencoded")
+            }) {
+        serde_urlencoded::from_bytes::<std::collections::HashMap<String, String>>(&body)
+            .ok()
+            .and_then(|mut map| map.remove("access_token"))
+            .filter(|t| !t.trim().is_empty())
+    } else {
+        None
+    };
+
+    if headers.contains_key(header::AUTHORIZATION) {
+        if body_token.is_some() {
+            return unauthorized_response(Some(
+                "Multiple access token presentation methods are not allowed",
+            ));
+        }
+    } else if let Some(tok) = body_token
+        && let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}"))
+    {
+        headers.insert(header::AUTHORIZATION, val);
+    }
+
+    userinfo_handler_with_headers(State(state), headers).await
+}
+
+/// UserInfo endpoint handler accepting the full request `HeaderMap` so both
+/// DPoP (`cnf.jkt`, RFC 9449) and Mutual-TLS (`cnf.x5t#S256`, RFC 8705)
+/// sender-constrained access tokens can be verified.
+pub async fn userinfo_handler_with_headers(
+    State(state): State<OidcState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let authorization = headers.get(header::AUTHORIZATION).cloned();
+    let dpop_header = headers.get("DPoP").cloned();
     let token = match extract_bearer_token(authorization) {
         Ok(t) => t,
         Err(()) => return unauthorized_response(None),
@@ -46,38 +105,61 @@ pub async fn userinfo_handler(
         Err(_) => return unauthorized_response(None),
     };
 
-    // ── DPoP validation for sender-constrained tokens (RFC 9449) ──────────
+    // ── Sender-constrained token validation (DPoP RFC 9449 & mTLS RFC 8705) ──
     let mut verified_dpop_proof = None;
     if let Some(ref cnf) = claims.cnf {
-        // Token is DPoP-bound — the DPoP proof is required
-        let jkt = cnf.get("jkt").and_then(|v| v.as_str()).unwrap_or("");
-
-        if jkt.is_empty() {
-            return unauthorized_response(Some("DPoP-bound token has no jkt"));
+        // 1. Mutual-TLS certificate-bound token (`cnf.x5t#S256`, RFC 8705 §3)
+        if let Some(expected_x5t) = cnf.get("x5t#S256").and_then(|v| v.as_str()) {
+            if expected_x5t.is_empty() {
+                return unauthorized_response(Some("mTLS-bound token has empty x5t#S256"));
+            }
+            let client_cert =
+                match crate::tokens::mtls::extract_client_certificate(&headers, &state.mtls) {
+                    Ok(c) => c,
+                    Err(_) => {
+                        return unauthorized_response(Some("Invalid client certificate"));
+                    }
+                };
+            if crate::tokens::mtls::verify_mtls_token_binding(expected_x5t, client_cert.as_ref())
+                .is_err()
+            {
+                return unauthorized_response(Some(
+                    "Client certificate does not match token binding",
+                ));
+            }
         }
 
-        let dpop_value = match dpop_header {
-            Some(ref h) => match h.to_str() {
-                Ok(v) => v,
-                Err(_) => return unauthorized_response(Some("DPoP header is not valid UTF-8")),
-            },
-            None => return unauthorized_response(Some("DPoP proof required for DPoP-bound token")),
-        };
+        // 2. DPoP-bound token (`cnf.jkt`, RFC 9449)
+        if let Some(jkt) = cnf.get("jkt").and_then(|v| v.as_str()) {
+            if jkt.is_empty() {
+                return unauthorized_response(Some("DPoP-bound token has no jkt"));
+            }
 
-        let userinfo_endpoint = state.userinfo_endpoint_uri();
-        let now = jiff::Timestamp::now().as_second();
-
-        let proof =
-            match verify_dpop_proof(dpop_value, "GET", &userinfo_endpoint, Some(&token), now) {
-                Ok(p) => p,
-                Err(_) => return unauthorized_response(Some("Invalid DPoP proof")),
+            let dpop_value = match dpop_header {
+                Some(ref h) => match h.to_str() {
+                    Ok(v) => v,
+                    Err(_) => return unauthorized_response(Some("DPoP header is not valid UTF-8")),
+                },
+                None => {
+                    return unauthorized_response(Some("DPoP proof required for DPoP-bound token"));
+                }
             };
 
-        // The thumbprint in the proof must match the cnf.jkt in the token
-        if proof.jwk_thumbprint != jkt {
-            return unauthorized_response(Some("DPoP proof key does not match token binding"));
+            let userinfo_endpoint = state.userinfo_endpoint_uri();
+            let now = jiff::Timestamp::now().as_second();
+
+            let proof =
+                match verify_dpop_proof(dpop_value, "GET", &userinfo_endpoint, Some(&token), now) {
+                    Ok(p) => p,
+                    Err(_) => return unauthorized_response(Some("Invalid DPoP proof")),
+                };
+
+            // The thumbprint in the proof must match the cnf.jkt in the token
+            if proof.jwk_thumbprint != jkt {
+                return unauthorized_response(Some("DPoP proof key does not match token binding"));
+            }
+            verified_dpop_proof = Some(proof);
         }
-        verified_dpop_proof = Some(proof);
     }
 
     if let Some(ref proof) = verified_dpop_proof
@@ -324,9 +406,9 @@ fn internal_error_response() -> Response {
 fn extract_bearer_token(header: Option<axum::http::HeaderValue>) -> Result<String, ()> {
     let header = header.ok_or(())?;
     let header_str = header.to_str().map_err(|_| ())?;
-    let token = header_str
-        .strip_prefix("Bearer ")
-        .or_else(|| header_str.strip_prefix("bearer "))
-        .ok_or(())?;
+    let (scheme, token) = header_str.split_once(' ').ok_or(())?;
+    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
+        return Err(());
+    }
     Ok(token.to_string())
 }

@@ -1,0 +1,29 @@
+{
+  "alias": "oidc-hub-fapi2",
+  "description": "FAPI 2.0 Security Profile OP conformance test configuration (PAR + PKCE S256 + mTLS / private_key_jwt)",
+  "server": {
+    "discoveryUrl": "https://auth.example.com/realms/fapi2/.well-known/openid-configuration"
+  },
+  "client": {
+    "client_id": "REPLACE_WITH_FAPI2_CLIENT_1_ID",
+    "scope": "openid profile email",
+    "jwks": {
+      "keys": []
+    }
+  },
+  "client2": {
+    "client_id": "REPLACE_WITH_FAPI2_CLIENT_2_ID",
+    "scope": "openid profile email",
+    "jwks": {
+      "keys": []
+    }
+  },
+  "mtls": {
+    "cert": "-----BEGIN CERTIFICATE-----\nREPLACE_WITH_CLIENT_1_CERT\n-----END CERTIFICATE-----",
+    "key": "-----BEGIN PRIVATE KEY-----\nREPLACE_WITH_CLIENT_1_KEY\n-----END PRIVATE KEY-----"
+  },
+  "mtls2": {
+    "cert": "-----BEGIN CERTIFICATE-----\nREPLACE_WITH_CLIENT_2_CERT\n-----END CERTIFICATE-----",
+    "key": "-----BEGIN PRIVATE KEY-----\nREPLACE_WITH_CLIENT_2_KEY\n-----END PRIVATE KEY-----"
+  }
+}

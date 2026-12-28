@@ -36,6 +36,7 @@ subtle = { workspace = true }
 wasi-pg-client = { workspace = true }
 saml = { workspace = true }
 rcgen = { workspace = true }
+x509-parser = { workspace = true }
 rustls = { workspace = true }
 webpki-roots = { workspace = true }
 lber = { workspace = true }

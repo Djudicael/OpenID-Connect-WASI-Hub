@@ -448,6 +448,103 @@ openssl s_client -connect auth.example.com:443 -servername auth.example.com -tls
 
 ---
 
+## Mutual-TLS (RFC 8705) client authentication and certificate-bound tokens
+
+Terminate Mutual-TLS at the reverse proxy and forward the client certificate to the backend over HTTP headers.
+
+To avoid prompting end-user browsers for client certificates on `/authorize` and `/login`, expose a dedicated mTLS hostname (for example `mtls.auth.example.com`) for back-channel OIDC endpoints and advertise it via `mtls_endpoint_aliases`.
+
+### Backend environment variables
+
+```text
+OIDC_MTLS_TRUST_PROXY_CERT_HEADER=true
+OIDC_MTLS_CERT_HEADER=client-cert
+OIDC_MTLS_VERIFY_HEADER=x-ssl-client-verify
+OIDC_MTLS_BASE_URL=https://mtls.auth.example.com
+```
+
+> **Security requirement**: `OIDC_MTLS_TRUST_PROXY_CERT_HEADER` defaults to `false` (fail-closed). Only enable it when your first-hop reverse proxy **strips and overwrites** both the certificate header and the verify header on every incoming request.
+
+Supported header formats:
+- **RFC 9440 `Client-Cert`** (`:BASE64_DER:`) — recommended (Envoy, Caddy, HAProxy, Traefik)
+- **URL-encoded PEM** (Nginx `$ssl_client_escaped_cert`)
+- **Raw PEM or Base64 DER**
+
+### Nginx mTLS listener example
+
+```nginx
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name mtls.auth.example.com;
+
+    ssl_certificate        /etc/nginx/certs/mtls.auth.example.com.fullchain.pem;
+    ssl_certificate_key    /etc/nginx/certs/mtls.auth.example.com.key;
+    ssl_client_certificate /etc/nginx/certs/client-ca.pem;
+    # Use `optional` for PKI (`tls_client_auth`) or `optional_no_ca` when also
+    # supporting `self_signed_tls_client_auth` on the same listener.
+    ssl_verify_client      optional;
+
+    # Always strip/overwrite client cert headers to prevent spoofing.
+    proxy_set_header Client-Cert $ssl_client_escaped_cert;
+    proxy_set_header X-SSL-Client-Verify $ssl_client_verify;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+
+    location ~ ^(/oidc/|/realms/[^/]+/protocol/openid-connect/)(token|userinfo|introspect|revoke|par|device/authorize|backchannel-authentication|ext/ciba/auth)$ {
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location / {
+        return 404;
+    }
+}
+```
+
+### Caddy mTLS listener example
+
+```caddy
+mtls.auth.example.com {
+    tls {
+        client_auth {
+            mode verify_if_given
+            trust_pool file {
+                pem_file /etc/caddy/certs/client-ca.pem
+            }
+        }
+    }
+
+    @mtls_endpoints path_regexp ^(/oidc/|/realms/[^/]+/protocol/openid-connect/)(token|userinfo|introspect|revoke|par|device/authorize|backchannel-authentication|ext/ciba/auth)$
+    reverse_proxy @mtls_endpoints 127.0.0.1:8080 {
+        header_up Client-Cert :{http.request.tls.client.certificate_der_base64}:
+        header_up X-SSL-Client-Verify SUCCESS
+    }
+
+    respond 404
+}
+```
+
+### HAProxy mTLS listener example
+
+```haproxy
+frontend oidc_mtls
+    bind :443 ssl crt /etc/haproxy/certs/mtls.auth.example.com.pem ca-file /etc/haproxy/certs/client-ca.pem verify optional alpn h2,http/1.1
+    mode http
+
+    # Strip any caller-supplied headers first.
+    http-request del-header Client-Cert
+    http-request del-header X-SSL-Client-Verify
+
+    http-request set-header Client-Cert :%[ssl_c_der,base64]: if { ssl_c_used }
+    http-request set-header X-SSL-Client-Verify SUCCESS if { ssl_c_used } { ssl_c_verify 0 }
+
+    acl is_mtls_path path_reg ^(/oidc/|/realms/[^/]+/protocol/openid-connect/)(token|userinfo|introspect|revoke|par|device/authorize|backchannel-authentication|ext/ciba/auth)$
+    use_backend oidc_backend if is_mtls_path
+    http-request deny deny_status 404
+```
+
+---
+
 ## Operational note
 
 The frontend WASI does not serve files from disk at runtime. The admin HTML/CSS/JS are embedded into `oidc_admin_wasi.wasm` at build time. The reverse proxy should therefore treat the frontend WASI as a normal HTTP upstream, not as a filesystem/static-file root.

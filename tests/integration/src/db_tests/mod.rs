@@ -317,6 +317,12 @@ fn test_client(realm_id: Uuid, client_id: &str, name: &str) -> Client {
         request_object_encryption_enc: None,
         request_object_encryption_key_encrypted: None,
         request_object_encryption_key_pem: None,
+        tls_client_auth_subject_dn: None,
+        tls_client_auth_san_dns: None,
+        tls_client_auth_san_uri: None,
+        tls_client_auth_san_ip: None,
+        tls_client_auth_san_email: None,
+        tls_client_certificate_bound_access_tokens: false,
     }
 }
 // ===================================================================
@@ -471,6 +477,12 @@ async fn test_client_crud() {
         request_object_encryption_enc: None,
         request_object_encryption_key_encrypted: None,
         request_object_encryption_key_pem: None,
+        tls_client_auth_subject_dn: None,
+        tls_client_auth_san_dns: None,
+        tls_client_auth_san_uri: None,
+        tls_client_auth_san_ip: None,
+        tls_client_auth_san_email: None,
+        tls_client_certificate_bound_access_tokens: false,
     };
 
     repo.create(&mut conn, &client).await.unwrap();
@@ -690,6 +702,12 @@ async fn test_auth_code_crud() {
         request_object_encryption_enc: None,
         request_object_encryption_key_encrypted: None,
         request_object_encryption_key_pem: None,
+        tls_client_auth_subject_dn: None,
+        tls_client_auth_san_dns: None,
+        tls_client_auth_san_uri: None,
+        tls_client_auth_san_ip: None,
+        tls_client_auth_san_email: None,
+        tls_client_certificate_bound_access_tokens: false,
     };
     client_repo.create(&mut conn, &client).await.unwrap();
 

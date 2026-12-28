@@ -12,11 +12,13 @@ pub enum PresentedClientAuthMethod {
     ClientSecretBasic,
     ClientSecretPost,
     ClientAssertion,
+    TlsClientAuth,
 }
 
 pub fn detect_presented_client_auth_method(
     headers: &HeaderMap,
     params: &HashMap<String, String>,
+    mtls: &crate::tokens::mtls::MtlsConfig,
 ) -> Result<PresentedClientAuthMethod, OidcErrorResponse> {
     let has_basic_auth = headers
         .get(axum::http::header::AUTHORIZATION)
@@ -24,11 +26,22 @@ pub fn detect_presented_client_auth_method(
         .is_some_and(|auth| auth.starts_with("Basic "));
     let has_client_assertion = params.contains_key("client_assertion");
     let has_client_secret_post = params.contains_key("client_secret");
+    let has_mtls_cert = mtls.trust_proxy_cert_header
+        && headers
+            .get(mtls.cert_header_name.as_str())
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| !s.trim().is_empty());
 
-    match (has_basic_auth, has_client_assertion, has_client_secret_post) {
-        (true, false, false) => Ok(PresentedClientAuthMethod::ClientSecretBasic),
-        (false, true, false) => Ok(PresentedClientAuthMethod::ClientAssertion),
-        (false, false, true) => Ok(PresentedClientAuthMethod::ClientSecretPost),
+    match (
+        has_basic_auth,
+        has_client_assertion,
+        has_client_secret_post,
+        has_mtls_cert,
+    ) {
+        (true, false, false, _) => Ok(PresentedClientAuthMethod::ClientSecretBasic),
+        (false, true, false, _) => Ok(PresentedClientAuthMethod::ClientAssertion),
+        (false, false, true, _) => Ok(PresentedClientAuthMethod::ClientSecretPost),
+        (false, false, false, true) => Ok(PresentedClientAuthMethod::TlsClientAuth),
         _ => Err(OidcErrorResponse::invalid_client(
             "Invalid client authentication",
         )),
@@ -46,20 +59,24 @@ pub fn inject_basic_auth_credentials(
         use base64::{Engine, engine::general_purpose::STANDARD};
         if let Ok(decoded) = STANDARD.decode(credentials)
             && let Ok(cred_str) = String::from_utf8(decoded)
-            && let Some((client_id, client_secret)) = cred_str.split_once(':')
+            && let Some((raw_id, raw_secret)) = cred_str.split_once(':')
         {
+            let client_id = urlencoding::decode(&raw_id.replace('+', " "))
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| raw_id.to_string());
+            let client_secret = urlencoding::decode(&raw_secret.replace('+', " "))
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| raw_secret.to_string());
             if params
                 .get("client_id")
-                .is_some_and(|provided| provided != client_id)
+                .is_some_and(|provided| provided != &client_id)
             {
                 return Err(OidcErrorResponse::invalid_client("Mismatched client_id"));
             }
-            params
-                .entry("client_id".to_string())
-                .or_insert_with(|| client_id.to_string());
+            params.entry("client_id".to_string()).or_insert(client_id);
             params
                 .entry("client_secret".to_string())
-                .or_insert_with(|| client_secret.to_string());
+                .or_insert(client_secret);
         }
     }
 
@@ -68,6 +85,7 @@ pub fn inject_basic_auth_credentials(
 
 pub async fn authenticate_client_for_endpoint(
     state: &OidcState,
+    headers: &HeaderMap,
     params: &HashMap<String, String>,
     conn: &mut oidc_repository::Connection,
     presented_auth_method: PresentedClientAuthMethod,
@@ -112,14 +130,18 @@ pub async fn authenticate_client_for_endpoint(
 
         match client.token_endpoint_auth_method.as_str() {
             "private_key_jwt" => {
-                let jwks = client.jwks.as_ref().ok_or_else(|| {
-                    OidcErrorResponse::invalid_client("Client has no JWKS for private_key_jwt")
-                })?;
+                let jwks = crate::tokens::client_jwks::resolve_client_jwks(&client)
+                    .await
+                    .map_err(|_| {
+                        OidcErrorResponse::invalid_client(
+                            "Client JWKS could not be resolved for private_key_jwt",
+                        )
+                    })?;
 
                 let now = jiff::Timestamp::now().as_second();
                 JwtTokenService::verify_client_assertion(
                     assertion,
-                    jwks,
+                    &jwks,
                     endpoint_uri,
                     &client_id,
                     now,
@@ -169,10 +191,6 @@ pub async fn authenticate_client_for_endpoint(
         .get("client_id")
         .ok_or_else(|| OidcErrorResponse::invalid_client("Missing client_id"))?;
 
-    let client_secret = params
-        .get("client_secret")
-        .ok_or_else(|| OidcErrorResponse::invalid_client("Missing client_secret"))?;
-
     let client = match ClientRepo.find_by_client_id(conn, client_id).await {
         Ok(Some(c)) if c.enabled => c,
         Ok(Some(_)) => {
@@ -183,6 +201,39 @@ pub async fn authenticate_client_for_endpoint(
         }
         Err(e) => return Err(OidcErrorResponse::from_internal(e)),
     };
+
+    if matches!(
+        client.token_endpoint_auth_method.as_str(),
+        "tls_client_auth" | "self_signed_tls_client_auth"
+    ) {
+        if presented_auth_method != PresentedClientAuthMethod::TlsClientAuth {
+            return Err(OidcErrorResponse::invalid_client(
+                "Invalid client authentication",
+            ));
+        }
+        let cert = crate::tokens::mtls::extract_client_certificate(headers, &state.mtls)
+            .map_err(|_| OidcErrorResponse::invalid_client("Invalid client certificate"))?
+            .ok_or_else(|| OidcErrorResponse::invalid_client("Client certificate required"))?;
+        let verify_res = if client.token_endpoint_auth_method == "tls_client_auth" {
+            crate::tokens::mtls::verify_tls_client_auth(&client, &cert)
+        } else {
+            let jwks = crate::tokens::client_jwks::resolve_client_jwks(&client)
+                .await
+                .map_err(|_| {
+                    OidcErrorResponse::invalid_client(
+                        "Client JWKS could not be resolved for self_signed_tls_client_auth",
+                    )
+                })?;
+            crate::tokens::mtls::verify_self_signed_tls_client_auth_with_jwks(&jwks, &cert)
+        };
+        verify_res
+            .map_err(|_| OidcErrorResponse::invalid_client("Mutual-TLS verification failed"))?;
+        return Ok(client);
+    }
+
+    let client_secret = params
+        .get("client_secret")
+        .ok_or_else(|| OidcErrorResponse::invalid_client("Missing client_secret"))?;
 
     match client.token_endpoint_auth_method.as_str() {
         "client_secret_basic" => {

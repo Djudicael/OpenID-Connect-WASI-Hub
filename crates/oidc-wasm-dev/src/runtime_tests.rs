@@ -110,6 +110,7 @@ async fn run_checks(db_url: &str) -> Result<()> {
 
     check_database_deadline(&client, &env).await?;
     check_pqc_tls_negotiation(&client, &env).await?;
+    check_mtls_runtime(&client, db_url, &env).await?;
 
     let frontend = Component::start(&super::wasm_component_path(FRONTEND_WASM), &env).await?;
     let response = client.get(frontend.url("/admin/")).send().await?;
@@ -185,6 +186,215 @@ async fn run_checks(db_url: &str) -> Result<()> {
     );
     probe.stop().await?;
     info!("P3 outbound HTTP: streamed bodies, headers, status codes and response limit passed");
+    Ok(())
+}
+
+async fn check_mtls_runtime(
+    client: &Client,
+    db_url: &str,
+    base_env: &[(String, String)],
+) -> Result<()> {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use oidc_core::models::{Client as OidcClient, ClientType, Realm};
+    use oidc_repository::repositories::client_repo::ClientRepo;
+    use oidc_repository::repositories::realm_repo::RealmRepo;
+    use rcgen::{CertificateParams, DnType, KeyPair, SanType};
+    use sha2::{Digest, Sha256};
+
+    super::run_migrations(db_url).await?;
+
+    let pg_cfg = wasi_pg_client::Config::from_uri(db_url)
+        .context("parsing OIDC_DATABASE_URL for mTLS runtime check")?;
+    let pg = wasi_pg_client::Connection::connect(&pg_cfg)
+        .await
+        .context("connecting to PostgreSQL for mTLS runtime check")?;
+    let mut conn = oidc_repository::Connection::from_pg_client(pg);
+
+    let realm_name = format!("mtls-smoke-{}", uuid::Uuid::new_v4().simple());
+    let realm = Realm {
+        id: oidc_core::utils::generate_uuid_v7(),
+        name: realm_name.clone(),
+        display_name: "mTLS Runtime Smoke".into(),
+        enabled: true,
+        config: serde_json::json!({}),
+        deleted_at: None,
+    };
+    RealmRepo
+        .create(&mut conn, &realm)
+        .await
+        .context("seeding mTLS runtime smoke realm")?;
+
+    let client_id = format!("mtls-smoke-{}", uuid::Uuid::new_v4().simple());
+    let oidc_client = OidcClient {
+        id: oidc_core::utils::generate_uuid_v7(),
+        realm_id: realm.id,
+        client_id: client_id.clone(),
+        client_type: ClientType::Confidential,
+        client_secret_hash: None,
+        name: "WASI mTLS Smoke Client".into(),
+        redirect_uris: vec!["https://mtls-smoke.example/callback".into()],
+        allowed_scopes: vec!["openid".into()],
+        allowed_grant_types: vec!["client_credentials".into()],
+        pkce_required: false,
+        enabled: true,
+        deleted_at: None,
+        token_endpoint_auth_method: "tls_client_auth".into(),
+        jwks_uri: None,
+        jwks: None,
+        request_uris: vec![],
+        client_secret_encrypted: None,
+        frontchannel_logout_uri: None,
+        frontchannel_logout_session_required: false,
+        backchannel_logout_uri: None,
+        backchannel_logout_session_required: false,
+        post_logout_redirect_uris: vec![],
+        subject_type: "public".into(),
+        sector_identifier_uri: None,
+        response_modes: vec!["query".into()],
+        id_token_encrypted_response_alg: None,
+        id_token_encrypted_response_enc: None,
+        id_token_encryption_key_encrypted: None,
+        id_token_encryption_key_pem: None,
+        request_object_encryption_alg: None,
+        request_object_encryption_enc: None,
+        request_object_encryption_key_encrypted: None,
+        request_object_encryption_key_pem: None,
+        tls_client_auth_subject_dn: None,
+        tls_client_auth_san_dns: Some("wasm-runtime.internal".into()),
+        tls_client_auth_san_uri: None,
+        tls_client_auth_san_ip: None,
+        tls_client_auth_san_email: None,
+        tls_client_certificate_bound_access_tokens: true,
+    };
+    ClientRepo
+        .create(&mut conn, &oidc_client)
+        .await
+        .context("seeding mTLS runtime smoke client")?;
+    let _ = conn.close().await;
+
+    let mut mtls_env = base_env.to_vec();
+    mtls_env.push(("OIDC_MTLS_TRUST_PROXY_CERT_HEADER".into(), "true".into()));
+    mtls_env.push(("OIDC_MTLS_CERT_HEADER".into(), "client-cert".into()));
+    mtls_env.push((
+        "OIDC_MTLS_VERIFY_HEADER".into(),
+        "x-ssl-client-verify".into(),
+    ));
+    mtls_env.push((
+        "OIDC_MTLS_BASE_URL".into(),
+        "https://mtls.runtime-smoke.example".into(),
+    ));
+
+    let backend = Component::start(&super::wasm_component_path(BACKEND_WASM), &mtls_env).await?;
+
+    // 1. Discovery advertises RFC 8705 auth methods, bound tokens, and mtls_endpoint_aliases
+    let discovery = get_json(
+        client,
+        &backend.url("/.well-known/openid-configuration"),
+        StatusCode::OK,
+    )
+    .await?;
+    ensure!(
+        discovery["tls_client_certificate_bound_access_tokens"] == true,
+        "discovery missing tls_client_certificate_bound_access_tokens"
+    );
+    ensure!(
+        discovery["mtls_endpoint_aliases"]["token_endpoint"]
+            == "https://mtls.runtime-smoke.example/oidc/token",
+        "discovery missing mtls_endpoint_aliases.token_endpoint"
+    );
+
+    // 2. Generate X.509 client certificate with SAN DNS = wasm-runtime.internal
+    let mut params = CertificateParams::default();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "wasm-runtime");
+    params.subject_alt_names.push(SanType::DnsName(
+        "wasm-runtime.internal".try_into().expect("valid dns"),
+    ));
+    let kp = KeyPair::generate().context("generating mTLS test keypair")?;
+    let cert = params
+        .self_signed(&kp)
+        .context("generating mTLS test certificate")?;
+    let der = cert.der().to_vec();
+    let expected_x5t = URL_SAFE_NO_PAD.encode(Sha256::digest(&der));
+    let rfc9440_header = format!(":{}:", STANDARD.encode(&der));
+
+    // 3. Reject when proxy verify header is missing
+    let rejected = client
+        .post(backend.url("/oidc/token"))
+        .header("client-cert", &rfc9440_header)
+        .form(&[
+            ("grant_type", "client_credentials"),
+            ("client_id", client_id.as_str()),
+        ])
+        .send()
+        .await?;
+    ensure!(
+        rejected.status() == StatusCode::UNAUTHORIZED,
+        "expected 401 when x-ssl-client-verify is missing, got {}",
+        rejected.status()
+    );
+
+    // 4. Issue certificate-bound Bearer access token via tls_client_auth inside wasmtime serve
+    let token_resp = client
+        .post(backend.url("/oidc/token"))
+        .header("client-cert", &rfc9440_header)
+        .header("x-ssl-client-verify", "SUCCESS")
+        .form(&[
+            ("grant_type", "client_credentials"),
+            ("client_id", client_id.as_str()),
+        ])
+        .send()
+        .await?;
+    ensure!(
+        token_resp.status() == StatusCode::OK,
+        "mTLS token issuance failed with {}",
+        token_resp.status()
+    );
+    let token_body: Value = token_resp.json().await?;
+    ensure!(
+        token_body["token_type"] == "Bearer",
+        "expected Bearer token_type for mTLS-bound token"
+    );
+    let access_token = token_body["access_token"]
+        .as_str()
+        .context("missing access_token in mTLS response")?;
+    let payload_seg = access_token
+        .split('.')
+        .nth(1)
+        .context("malformed JWT access_token")?;
+    let payload: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_seg)?)?;
+    ensure!(
+        payload["cnf"]["x5t#S256"] == expected_x5t,
+        "access token cnf.x5t#S256 mismatch inside WASI component"
+    );
+
+    // 5. Introspect authenticated with mTLS inside wasmtime serve
+    let introspect_resp = client
+        .post(backend.url("/oidc/introspect"))
+        .header("client-cert", &rfc9440_header)
+        .header("x-ssl-client-verify", "SUCCESS")
+        .form(&[("token", access_token), ("client_id", client_id.as_str())])
+        .send()
+        .await?;
+    ensure!(
+        introspect_resp.status() == StatusCode::OK,
+        "mTLS introspect failed with {}",
+        introspect_resp.status()
+    );
+    let introspect: Value = introspect_resp.json().await?;
+    ensure!(
+        introspect["active"] == true
+            && introspect["token_type"] == "Bearer"
+            && introspect["cnf"]["x5t#S256"] == expected_x5t,
+        "unexpected mTLS introspect response: {introspect}"
+    );
+
+    backend.stop().await?;
+    info!(
+        "P3 mTLS (RFC 8705): discovery aliases, tls_client_auth, cnf.x5t#S256 and introspect passed"
+    );
     Ok(())
 }
 

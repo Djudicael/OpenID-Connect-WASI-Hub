@@ -567,6 +567,7 @@ pub async fn social_login_callback_handler(
                 resource_access: include_access_roles
                     .then(|| role_claims.resource_access.clone())
                     .flatten(),
+                mtls_x5t_s256: None,
             }),
         )
         .await

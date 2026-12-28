@@ -1,0 +1,12 @@
+{
+  "alias": "oidc-hub-basic",
+  "description": "OpenID Connect Core 1.0 Basic OP conformance test configuration",
+  "server": {
+    "discoveryUrl": "https://auth.example.com/realms/master/.well-known/openid-configuration"
+  },
+  "client": {
+    "client_id": "REPLACE_WITH_CLIENT_ID",
+    "client_secret": "REPLACE_WITH_CLIENT_SECRET",
+    "scope": "openid profile email address phone"
+  }
+}

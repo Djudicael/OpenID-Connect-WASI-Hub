@@ -29,9 +29,15 @@ pub fn router() -> Router<AppState> {
                 Err(e) => oidc_oidc::errors::from_oidc_error(&e).into_response(),
             }
         }))
-        .route("/oidc/authorize", get(|State(state): State<AppState>, headers: axum::http::HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
-            oidc_oidc::endpoints::authorize::authorize_handler(state.oidc_state(), headers, Query(params)).await
-        }))
+        .route(
+            "/oidc/authorize",
+            get(|State(state): State<AppState>, headers: axum::http::HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                oidc_oidc::endpoints::authorize::authorize_handler(state.oidc_state(), headers, Query(params)).await
+            })
+            .post(|State(state): State<AppState>, headers: axum::http::HeaderMap, Form(params): Form<HashMap<String, String>>| async move {
+                oidc_oidc::endpoints::authorize::authorize_handler(state.oidc_state(), headers, Query(params)).await
+            }),
+        )
         .route("/oidc/token", post(|State(state): State<AppState>, headers: axum::http::HeaderMap, Form(params): Form<HashMap<String, String>>| async move {
             let oidc_state = state.oidc_state();
             match oidc_oidc::endpoints::token::token_handler(oidc_state, headers, params).await {
@@ -44,11 +50,15 @@ pub fn router() -> Router<AppState> {
                 Ok(json) => json.into_response(), Err(error) => error.into_response()
             }
         }))
-        .route("/oidc/userinfo", get(|State(state): State<AppState>, headers: axum::http::HeaderMap| async move {
-            let auth = headers.get(axum::http::header::AUTHORIZATION).cloned();
-            let dpop = headers.get("DPoP").cloned();
-            oidc_oidc::endpoints::userinfo::userinfo_handler(State(state.oidc_state()), auth, dpop).await
-        }))
+        .route(
+            "/oidc/userinfo",
+            get(|State(state): State<AppState>, headers: axum::http::HeaderMap| async move {
+                oidc_oidc::endpoints::userinfo::userinfo_handler_with_headers(State(state.oidc_state()), headers).await
+            })
+            .post(|State(state): State<AppState>, headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                oidc_oidc::endpoints::userinfo::userinfo_post_handler(State(state.oidc_state()), headers, body).await
+            }),
+        )
         .route("/oidc/introspect", post(|State(state): State<AppState>, headers: axum::http::HeaderMap, form: Form<HashMap<String, String>>| async move {
             oidc_oidc::endpoints::introspect::introspect_handler(State(state.oidc_state()), headers, form).await
         }))
@@ -191,8 +201,14 @@ pub fn router() -> Router<AppState> {
         }))
         // Per-realm OIDC endpoints (Keycloak-compatible paths)
         .route("/realms/{realm}/protocol/openid-connect/token", post(per_realm_token_handler))
-        .route("/realms/{realm}/protocol/openid-connect/auth", get(per_realm_authorize_handler))
-        .route("/realms/{realm}/protocol/openid-connect/userinfo", get(per_realm_userinfo_handler))
+        .route(
+            "/realms/{realm}/protocol/openid-connect/auth",
+            get(per_realm_authorize_handler).post(per_realm_authorize_post_handler),
+        )
+        .route(
+            "/realms/{realm}/protocol/openid-connect/userinfo",
+            get(per_realm_userinfo_handler).post(per_realm_userinfo_post_handler),
+        )
         .route("/realms/{realm}/protocol/openid-connect/introspect", post(per_realm_introspect_handler))
         .route("/realms/{realm}/protocol/openid-connect/revoke", post(per_realm_revoke_handler))
         .route("/realms/{realm}/protocol/openid-connect/par", post(per_realm_par_handler))
@@ -807,6 +823,24 @@ async fn per_realm_authorize_handler(
     .await
 }
 
+async fn per_realm_authorize_post_handler(
+    State(state): State<AppState>,
+    Path(realm): Path<String>,
+    headers: axum::http::HeaderMap,
+    Form(params): Form<HashMap<String, String>>,
+) -> axum::response::Response {
+    let realm_state = state
+        .oidc_state()
+        .with_issuer(format!("{}/realms/{}", state.config.issuer, realm));
+    oidc_oidc::endpoints::authorize::realm_authorize_handler(
+        realm_state,
+        realm,
+        headers,
+        Query(params),
+    )
+    .await
+}
+
 /// Per-realm userinfo handler (Keycloak-compatible).
 async fn per_realm_userinfo_handler(
     State(state): State<AppState>,
@@ -816,9 +850,19 @@ async fn per_realm_userinfo_handler(
     let realm_state = state
         .oidc_state()
         .with_issuer(format!("{}/realms/{}", state.config.issuer, realm));
-    let auth = headers.get(axum::http::header::AUTHORIZATION).cloned();
-    let dpop = headers.get("DPoP").cloned();
-    oidc_oidc::endpoints::userinfo::userinfo_handler(State(realm_state), auth, dpop).await
+    oidc_oidc::endpoints::userinfo::userinfo_handler_with_headers(State(realm_state), headers).await
+}
+
+async fn per_realm_userinfo_post_handler(
+    State(state): State<AppState>,
+    Path(realm): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let realm_state = state
+        .oidc_state()
+        .with_issuer(format!("{}/realms/{}", state.config.issuer, realm));
+    oidc_oidc::endpoints::userinfo::userinfo_post_handler(State(realm_state), headers, body).await
 }
 
 /// Per-realm introspection handler (Keycloak-compatible).

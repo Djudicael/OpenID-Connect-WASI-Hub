@@ -431,41 +431,60 @@ impl FromRequestParts<AppState> for AdminAuth {
             }
         };
 
-        // Enforce DPoP proof-of-possession binding when `cnf.jkt` is present
-        // (and reject DPoP scheme when token is not DPoP-bound).
+        // Enforce sender-constrained token bindings:
+        // - `cnf["x5t#S256"]` (Mutual-TLS, RFC 8705)
+        // - `cnf["jkt"]` (DPoP, RFC 9449)
         let mut verified_dpop_proof = None;
+        let has_dpop_binding = claims.cnf.as_ref().and_then(|c| c.get("jkt")).is_some();
+
         if let Some(ref cnf) = claims.cnf {
-            if scheme != AuthScheme::Dpop {
-                return Err(ApiKeyError::Invalid);
+            if let Some(expected_x5t) = cnf.get("x5t#S256").and_then(|v| v.as_str()) {
+                if expected_x5t.is_empty() {
+                    return Err(ApiKeyError::Invalid);
+                }
+                let client_cert = oidc_oidc::tokens::mtls::extract_client_certificate(
+                    &parts.headers,
+                    &state.config.mtls,
+                )
+                .map_err(|_| ApiKeyError::Invalid)?;
+                oidc_oidc::tokens::mtls::verify_mtls_token_binding(
+                    expected_x5t,
+                    client_cert.as_ref(),
+                )
+                .map_err(|_| ApiKeyError::Invalid)?;
             }
-            let jkt = cnf.get("jkt").and_then(|v| v.as_str()).unwrap_or("");
-            if jkt.is_empty() {
-                return Err(ApiKeyError::Invalid);
+
+            if let Some(jkt) = cnf.get("jkt").and_then(|v| v.as_str()) {
+                if scheme != AuthScheme::Dpop || jkt.is_empty() {
+                    return Err(ApiKeyError::Invalid);
+                }
+                let dpop_header = parts
+                    .headers
+                    .get("dpop")
+                    .and_then(|h| h.to_str().ok())
+                    .ok_or(ApiKeyError::Invalid)?;
+                let expected_htu = format!(
+                    "{}{}",
+                    state.config.issuer.trim_end_matches('/'),
+                    parts.uri.path()
+                );
+                let now_secs = jiff::Timestamp::now().as_second();
+                let proof = verify_dpop_proof(
+                    dpop_header,
+                    parts.method.as_str(),
+                    &expected_htu,
+                    Some(token),
+                    now_secs,
+                )
+                .map_err(|_| ApiKeyError::Invalid)?;
+                if proof.jwk_thumbprint != jkt {
+                    return Err(ApiKeyError::Invalid);
+                }
+                verified_dpop_proof = Some(proof);
             }
-            let dpop_header = parts
-                .headers
-                .get("dpop")
-                .and_then(|h| h.to_str().ok())
-                .ok_or(ApiKeyError::Invalid)?;
-            let expected_htu = format!(
-                "{}{}",
-                state.config.issuer.trim_end_matches('/'),
-                parts.uri.path()
-            );
-            let now_secs = jiff::Timestamp::now().as_second();
-            let proof = verify_dpop_proof(
-                dpop_header,
-                parts.method.as_str(),
-                &expected_htu,
-                Some(token),
-                now_secs,
-            )
-            .map_err(|_| ApiKeyError::Invalid)?;
-            if proof.jwk_thumbprint != jkt {
-                return Err(ApiKeyError::Invalid);
-            }
-            verified_dpop_proof = Some(proof);
-        } else if scheme == AuthScheme::Dpop {
+        }
+
+        if scheme == AuthScheme::Dpop && !has_dpop_binding {
             return Err(ApiKeyError::Invalid);
         }
 

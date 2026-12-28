@@ -36,6 +36,8 @@ fn encrypt_test_secret(plaintext: &str) -> String {
             pairwise_salt: "test-pairwise-salt".to_string(),
             signing_key: Some(rsa_pem),
             ed25519_key: Some(ed_pem),
+            mtls: oidc_oidc::tokens::mtls::MtlsConfig::default(),
+            require_par: false,
         });
 
     state

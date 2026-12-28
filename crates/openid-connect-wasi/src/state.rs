@@ -83,6 +83,10 @@ pub struct AppConfig {
     pub signing_key: Option<String>,
     /// Ed25519 signing key in PKCS#8 PEM format (optional, falls back to env var).
     pub ed25519_key: Option<String>,
+    /// Mutual-TLS (RFC 8705) reverse-proxy certificate extraction & discovery alias config.
+    pub mtls: oidc_oidc::tokens::mtls::MtlsConfig,
+    /// Enforce Pushed Authorization Requests (RFC 9126) and `response_type=code` (FAPI 2.0).
+    pub require_par: bool,
 }
 
 impl oidc_apikey::ApiKeyVerifierState for AppState {
@@ -217,6 +221,28 @@ impl AppState {
             ),
             signing_key: None,
             ed25519_key: None,
+            mtls: oidc_oidc::tokens::mtls::MtlsConfig {
+                trust_proxy_cert_header: std::env::var("OIDC_MTLS_TRUST_PROXY_CERT_HEADER")
+                    .ok()
+                    .is_some_and(|v| {
+                        let v = v.trim();
+                        v.eq_ignore_ascii_case("true") || v == "1"
+                    }),
+                cert_header_name: std::env::var("OIDC_MTLS_CERT_HEADER")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "client-cert".to_string()),
+                verify_header_name: std::env::var("OIDC_MTLS_VERIFY_HEADER")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty()),
+                mtls_base_url: std::env::var("OIDC_MTLS_BASE_URL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty()),
+            },
+            require_par: std::env::var("OIDC_REQUIRE_PAR").ok().is_some_and(|v| {
+                let v = v.trim();
+                v.eq_ignore_ascii_case("true") || v == "1"
+            }),
         };
         let mut state = Self::from_config(config);
         match (
@@ -250,6 +276,9 @@ impl AppState {
             previous_encryption_keys: self.config.previous_encryption_keys.clone(),
             realm_token_services: self.oidc_realm_token_services.clone(),
             pairwise_salt: self.config.pairwise_salt.clone(),
+            mtls: self.config.mtls.clone(),
+            request_mtls_x5t_s256: None,
+            require_par: self.config.require_par,
         }
     }
 }
@@ -272,6 +301,8 @@ mod tests {
             pairwise_salt: "test-pairwise-salt".to_string(),
             signing_key: Some(realm_keys.rsa_private_pem.clone()),
             ed25519_key: Some(realm_keys.ed25519_private_pem.clone()),
+            mtls: oidc_oidc::tokens::mtls::MtlsConfig::default(),
+            require_par: false,
         }
     }
 

@@ -54,15 +54,36 @@ impl AuthorizationCodeFlow {
         code_verifier: &str,
         dpop_jkt: Option<&str>,
     ) -> Result<Value, OidcError> {
+        // RFC 6749 §4.1.2: If an authorization code is used more than once,
+        // revoke all tokens previously issued based on that authorization code.
+        // Run outside `with_transaction!` so the revocation commits even though
+        // this call returns `Err` (`invalid_grant`).
+        if let Some(existing) = AuthCodeRepo.find_by_code(conn, code).await?
+            && existing.used
+        {
+            let _ = SessionRepo
+                .revoke_by_user_and_client(conn, existing.user_id, existing.client_id)
+                .await;
+            return Err(OidcError::AuthenticationFailed(
+                "Authorization code has already been used".into(),
+            ));
+        }
+
         with_transaction!(conn, pg_err, {
             // --- Look up and validate the authorization code ---
             let auth_code = match AuthCodeRepo.find_by_code(conn, code).await? {
                 Some(ac) => ac,
-                None => return Err(OidcError::InvalidRequest),
+                None => {
+                    return Err(OidcError::AuthenticationFailed(
+                        "Invalid authorization code".into(),
+                    ));
+                }
             };
 
             if auth_code.used {
-                return Err(OidcError::InvalidRequest);
+                return Err(OidcError::AuthenticationFailed(
+                    "Authorization code has already been used".into(),
+                ));
             }
 
             if auth_code.redirect_uri != redirect_uri {
@@ -71,15 +92,27 @@ impl AuthorizationCodeFlow {
 
             // --- Validate client ---
             let client = match ClientRepo.find_by_client_id(conn, client_id).await? {
-                Some(c) if c.id == auth_code.client_id && c.enabled => c,
-                Some(_) => return Err(OidcError::InvalidClient),
-                None => return Err(OidcError::InvalidClient),
+                Some(c) if c.enabled => c,
+                Some(_) | None => return Err(OidcError::InvalidClient),
             };
+            // RFC 6749 §5.2: if the authorization code was issued to a different client,
+            // return `invalid_grant` (400), not `invalid_client` (401).
+            if client.id != auth_code.client_id {
+                return Err(OidcError::AuthenticationFailed(
+                    "Authorization code was not issued to this client".into(),
+                ));
+            }
 
             // --- PKCE verification ---
-            // Only S256 is supported — plain method is not allowed
-            if !verify_s256(code_verifier, &auth_code.code_challenge) {
-                return Err(OidcError::InvalidRequest);
+            // Enforce S256 whenever a code_challenge was bound to the authorization code
+            // or the client requires PKCE (RFC 7636).
+            if (!auth_code.code_challenge.is_empty() || client.pkce_required)
+                && (code_verifier.is_empty()
+                    || !verify_s256(code_verifier, &auth_code.code_challenge))
+            {
+                return Err(OidcError::AuthenticationFailed(
+                    "Invalid PKCE code_verifier".into(),
+                ));
             }
 
             // --- Mark code as used ---
@@ -159,12 +192,13 @@ impl AuthorizationCodeFlow {
                         resource_access: include_access_roles
                             .then(|| role_claims.resource_access.clone())
                             .flatten(),
+                        mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
                     }),
                 )
                 .await?;
 
-            let at_hash = oidc_core::utils::compute_at_hash(&access_token);
-            let c_hash = oidc_core::utils::compute_c_hash(code);
+            let at_hash = token_svc.compute_token_hash(&access_token);
+            let c_hash = token_svc.compute_token_hash(code);
 
             // Use the assurance established before the code was issued.
             let resolved_acr_amr = oidc_core::utils::ResolvedAcrAmr {
@@ -183,13 +217,27 @@ impl AuthorizationCodeFlow {
             let resolved_locale =
                 oidc_core::utils::resolve_locale(&user.locale, &auth_code.claims_locales);
 
+            // Preserve the user's original authentication timestamp across SSO
+            // flows (OIDC Core §2 / §3.1.2.1 `prompt=none`, `max_age`, `id_token_hint`).
+            let auth_time = SessionRepo
+                .find_active_by_user_id(conn, user.id)
+                .await
+                .ok()
+                .and_then(|sessions| {
+                    sessions
+                        .into_iter()
+                        .filter_map(|s| s.auth_time.or(Some(s.created_at)))
+                        .max()
+                })
+                .unwrap_or_else(jiff::Timestamp::now);
+
             let id_token_extra = IdTokenExtraClaims {
                 custom_claims: mapped_claims.id_token,
                 additional_audiences: mapped_claims.id_audiences,
                 nonce: auth_code.nonce.clone(),
                 at_hash: Some(at_hash),
                 c_hash: Some(c_hash),
-                auth_time: Some(jiff::Timestamp::now().as_second()),
+                auth_time: Some(auth_time.as_second()),
                 sid: Some(sid.clone()),
                 email: Some(user.email.clone()),
                 email_verified: Some(user.email_verified),
@@ -275,7 +323,7 @@ impl AuthorizationCodeFlow {
                 offline_session,
                 offline_max_expires_at,
                 created_at: now,
-                auth_time: Some(now),
+                auth_time: Some(auth_time),
                 last_used_at: None,
                 token_family_id: Some(token_family_id),
                 previous_session_id: None,

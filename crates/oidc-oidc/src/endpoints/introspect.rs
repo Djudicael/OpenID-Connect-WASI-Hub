@@ -29,7 +29,8 @@ pub async fn introspect_handler(
     headers: HeaderMap,
     axum::extract::Form(mut params): axum::extract::Form<HashMap<String, String>>,
 ) -> Result<Json<Value>, OidcErrorResponse> {
-    let presented_auth_method = detect_presented_client_auth_method(&headers, &params)?;
+    let presented_auth_method =
+        detect_presented_client_auth_method(&headers, &params, &state.mtls)?;
     inject_basic_auth_credentials(&headers, &mut params)?;
 
     let token = params
@@ -46,6 +47,7 @@ pub async fn introspect_handler(
         let endpoint_uri = state.introspection_endpoint_uri();
         let client = authenticate_client_for_endpoint(
             &state,
+            &headers,
             &params,
             &mut conn,
             presented_auth_method,
@@ -103,8 +105,9 @@ pub async fn introspect_handler(
             Err(_) => None,
         };
 
-        // Determine token_type: DPoP if cnf.jkt is present, Bearer otherwise
-        let token_type = if claims.cnf.is_some() {
+        // Determine token_type: DPoP if cnf.jkt is present (RFC 9449), Bearer otherwise
+        // (mTLS certificate-bound tokens use token_type="Bearer" per RFC 8705 §3).
+        let token_type = if claims.cnf.as_ref().and_then(|c| c.get("jkt")).is_some() {
             "DPoP"
         } else {
             "Bearer"

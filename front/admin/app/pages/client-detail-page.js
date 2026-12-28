@@ -17,7 +17,19 @@ const GRANT_TYPES = [
 class ClientDetailPage extends BaseComponent {
   constructor() {
     super();
-    this._state = { client: null, savedClient: null, ciba: null, savedCiba: null, loading: true, saving: false, dirty: false };
+    this._state = {
+      client: null,
+      savedClient: null,
+      jwksText: '',
+      savedJwksText: '',
+      jwksError: '',
+      pemInput: '',
+      ciba: null,
+      savedCiba: null,
+      loading: true,
+      saving: false,
+      dirty: false,
+    };
     this._onBeforeUnload = this._onBeforeUnload.bind(this);
   }
 
@@ -66,6 +78,13 @@ class ClientDetailPage extends BaseComponent {
       client.id_token_encrypted_response_enc !== savedClient.id_token_encrypted_response_enc ||
       client.request_object_encryption_alg !== savedClient.request_object_encryption_alg ||
       client.request_object_encryption_enc !== savedClient.request_object_encryption_enc ||
+      (client.tls_client_auth_subject_dn || '') !== (savedClient.tls_client_auth_subject_dn || '') ||
+      (client.tls_client_auth_san_dns || '') !== (savedClient.tls_client_auth_san_dns || '') ||
+      (client.tls_client_auth_san_uri || '') !== (savedClient.tls_client_auth_san_uri || '') ||
+      (client.tls_client_auth_san_ip || '') !== (savedClient.tls_client_auth_san_ip || '') ||
+      (client.tls_client_auth_san_email || '') !== (savedClient.tls_client_auth_san_email || '') ||
+      Boolean(client.tls_client_certificate_bound_access_tokens) !== Boolean(savedClient.tls_client_certificate_bound_access_tokens) ||
+      this._state.jwksText !== this._state.savedJwksText ||
       JSON.stringify(ciba) !== JSON.stringify(savedCiba)
     );
   }
@@ -81,7 +100,19 @@ class ClientDetailPage extends BaseComponent {
     this.setState({ loading: true });
     try {
       const [client, ciba] = await Promise.all([getClient(id), getClientCiba(id)]);
-      this.setState({ client, savedClient: structuredClone(client), ciba, savedCiba: structuredClone(ciba), loading: false, dirty: false });
+      const jwksText = client.jwks ? JSON.stringify(client.jwks, null, 2) : '';
+      this.setState({
+        client,
+        savedClient: structuredClone(client),
+        jwksText,
+        savedJwksText: jwksText,
+        jwksError: '',
+        pemInput: '',
+        ciba,
+        savedCiba: structuredClone(ciba),
+        loading: false,
+        dirty: false,
+      });
     } catch (err) { if (err.name === "AbortError") return;
       showToast('Failed to load client', 'error');
       this.setState({ loading: false });
@@ -91,7 +122,23 @@ class ClientDetailPage extends BaseComponent {
   async _save() {
     const client = this._state.client;
     if (!client) return;
-    this.setState({ saving: true });
+    let parsedJwks = null;
+    const trimmedJwks = (this._state.jwksText || '').trim();
+    if (trimmedJwks) {
+      try {
+        parsedJwks = JSON.parse(trimmedJwks);
+        if (!parsedJwks || typeof parsedJwks !== 'object' || !Array.isArray(parsedJwks.keys)) {
+          this.setState({ jwksError: 'JWKS must be a JSON object with a "keys" array.' });
+          showToast('Invalid JWKS JSON', 'error');
+          return;
+        }
+      } catch {
+        this.setState({ jwksError: 'Invalid JSON syntax in JWKS.' });
+        showToast('Invalid JWKS JSON', 'error');
+        return;
+      }
+    }
+    this.setState({ saving: true, jwksError: '' });
     try {
       await updateClient(client.id, {
         name: client.name,
@@ -104,6 +151,7 @@ class ClientDetailPage extends BaseComponent {
         sector_identifier_uri: client.sector_identifier_uri,
         token_endpoint_auth_method: client.token_endpoint_auth_method,
         jwks_uri: client.jwks_uri,
+        jwks: parsedJwks,
         request_uris: client.request_uris,
         frontchannel_logout_uri: client.frontchannel_logout_uri,
         frontchannel_logout_session_required: client.frontchannel_logout_session_required,
@@ -115,14 +163,93 @@ class ClientDetailPage extends BaseComponent {
         id_token_encrypted_response_enc: client.id_token_encrypted_response_enc,
         request_object_encryption_alg: client.request_object_encryption_alg,
         request_object_encryption_enc: client.request_object_encryption_enc,
+        tls_client_auth_subject_dn: client.tls_client_auth_subject_dn || '',
+        tls_client_auth_san_dns: client.tls_client_auth_san_dns || '',
+        tls_client_auth_san_uri: client.tls_client_auth_san_uri || '',
+        tls_client_auth_san_ip: client.tls_client_auth_san_ip || '',
+        tls_client_auth_san_email: client.tls_client_auth_san_email || '',
+        tls_client_certificate_bound_access_tokens: Boolean(client.tls_client_certificate_bound_access_tokens),
       });
       await updateClientCiba(client.id, this._state.ciba);
       showToast('Client updated', 'success');
-      this.setState({ saving: false, savedClient: structuredClone(client), savedCiba: structuredClone(this._state.ciba), dirty: false });
+      const normalizedJwksText = parsedJwks ? JSON.stringify(parsedJwks, null, 2) : '';
+      const updatedClient = { ...client, jwks: parsedJwks };
+      this.setState({
+        saving: false,
+        client: updatedClient,
+        savedClient: structuredClone(updatedClient),
+        jwksText: normalizedJwksText,
+        savedJwksText: normalizedJwksText,
+        savedCiba: structuredClone(this._state.ciba),
+        dirty: false,
+      });
     } catch (err) { if (err.name === "AbortError") return;
       showToast('Failed to update client', 'error');
       this.setState({ saving: false });
     }
+  }
+
+  _updateJwksText(value) {
+    this.setState({ jwksText: value, jwksError: '', dirty: true });
+  }
+
+  async _importPemToJwks() {
+    const raw = (this._state.pemInput || '').trim();
+    const match = raw.match(/-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/);
+    if (!match) {
+      showToast('Paste a valid PEM certificate (-----BEGIN CERTIFICATE-----)', 'error');
+      return;
+    }
+    const b64 = match[1].replace(/\s+/g, '');
+    let derBytes;
+    try {
+      const bin = atob(b64);
+      derBytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        derBytes[i] = bin.charCodeAt(i);
+      }
+    } catch {
+      showToast('Invalid Base64 inside PEM certificate', 'error');
+      return;
+    }
+
+    let x5tS256 = '';
+    if (globalThis.crypto && globalThis.crypto.subtle) {
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', derBytes);
+      const bytes = new Uint8Array(digest);
+      let str = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        str += String.fromCharCode(bytes[i]);
+      }
+      x5tS256 = btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    let jwks = { keys: [] };
+    const existing = (this._state.jwksText || '').trim();
+    if (existing) {
+      try {
+        const parsed = JSON.parse(existing);
+        if (parsed && Array.isArray(parsed.keys)) {
+          jwks = parsed;
+        }
+      } catch {
+        showToast('Fix invalid JSON in Inline JWKS before importing a certificate', 'error');
+        return;
+      }
+    }
+
+    const entry = { kty: 'EC', use: 'sig', x5c: [b64] };
+    if (x5tS256) {
+      entry['x5t#S256'] = x5tS256;
+    }
+    jwks.keys.push(entry);
+    this.setState({
+      jwksText: JSON.stringify(jwks, null, 2),
+      jwksError: '',
+      pemInput: '',
+      dirty: true,
+    });
+    showToast('Certificate added to Inline JWKS — click Save Changes to apply', 'success');
   }
 
   _updateField(field, value) {
@@ -149,7 +276,13 @@ class ClientDetailPage extends BaseComponent {
       client.id_token_encrypted_response_alg !== savedClient.id_token_encrypted_response_alg ||
       client.id_token_encrypted_response_enc !== savedClient.id_token_encrypted_response_enc ||
       client.request_object_encryption_alg !== savedClient.request_object_encryption_alg ||
-      client.request_object_encryption_enc !== savedClient.request_object_encryption_enc
+      client.request_object_encryption_enc !== savedClient.request_object_encryption_enc ||
+      (client.tls_client_auth_subject_dn || '') !== (savedClient.tls_client_auth_subject_dn || '') ||
+      (client.tls_client_auth_san_dns || '') !== (savedClient.tls_client_auth_san_dns || '') ||
+      (client.tls_client_auth_san_uri || '') !== (savedClient.tls_client_auth_san_uri || '') ||
+      (client.tls_client_auth_san_ip || '') !== (savedClient.tls_client_auth_san_ip || '') ||
+      (client.tls_client_auth_san_email || '') !== (savedClient.tls_client_auth_san_email || '') ||
+      Boolean(client.tls_client_certificate_bound_access_tokens) !== Boolean(savedClient.tls_client_certificate_bound_access_tokens)
     );
     this.setState({ client, dirty });
   }
@@ -273,11 +406,31 @@ class ClientDetailPage extends BaseComponent {
                     </div>
                     <div class="field">
                       <label class="field-label">Token Endpoint Auth Method</label>
-                      <input class="field-input" type="text" .value=${client.token_endpoint_auth_method || ''} @input=${(e) => this._updateField('token_endpoint_auth_method', e.target.value)} placeholder="e.g. client_secret_basic" />
+                      <select class="field-select" .value=${client.token_endpoint_auth_method || 'client_secret_basic'} @change=${(e) => this._updateField('token_endpoint_auth_method', e.target.value)}>
+                        <option value="client_secret_basic">client_secret_basic</option>
+                        <option value="client_secret_post">client_secret_post</option>
+                        <option value="client_secret_jwt">client_secret_jwt</option>
+                        <option value="private_key_jwt">private_key_jwt</option>
+                        <option value="tls_client_auth">tls_client_auth (PKI mTLS — RFC 8705)</option>
+                        <option value="self_signed_tls_client_auth">self_signed_tls_client_auth (Self-signed mTLS — RFC 8705)</option>
+                        <option value="none">none (public client)</option>
+                      </select>
                     </div>
                     <div class="field">
                       <label class="field-label">JWKS URI</label>
                       <input class="field-input" type="url" .value=${client.jwks_uri || ''} @input=${(e) => this._updateField('jwks_uri', e.target.value)} />
+                    </div>
+                    <div class="field">
+                      <label class="field-label">Inline JWKS (JSON)</label>
+                      <textarea
+                        class="field-textarea"
+                        rows="6"
+                        placeholder='{"keys": [...]}'
+                        .value=${this._state.jwksText || ''}
+                        @input=${(e) => this._updateJwksText(e.target.value)}
+                      ></textarea>
+                      <div class="hint">Used by <code>private_key_jwt</code> and <code>self_signed_tls_client_auth</code>. Leave empty to clear.</div>
+                      ${this._state.jwksError ? html`<div role="alert" style="color:var(--color-danger, #dc2626);font-size:.8125rem;margin-top:.25rem">${this._state.jwksError}</div>` : ''}
                     </div>
                     <div class="field">
                       <label class="field-label">Response Modes</label>
@@ -288,6 +441,51 @@ class ClientDetailPage extends BaseComponent {
                         @input=${(e) => this._updateCommaField('response_modes', e.target.value)}
                       />
                       <div class="hint">e.g. query, fragment, form_post</div>
+                    </div>
+                  </div>
+
+                  <div class="section">
+                    <div class="section-title">Mutual-TLS (RFC 8705)</div>
+                    <p class="hint">Requires reverse-proxy mTLS termination with <code>OIDC_MTLS_TRUST_PROXY_CERT_HEADER=true</code>. For <code>tls_client_auth</code>, configure exactly one subject identifier below; for <code>self_signed_tls_client_auth</code>, register the certificate in the client JWKS.</p>
+                    <label class="checkbox-row">
+                      <input type="checkbox" ?checked=${Boolean(client.tls_client_certificate_bound_access_tokens)} @change=${(e) => this._updateField('tls_client_certificate_bound_access_tokens', e.target.checked)} />
+                      Certificate-Bound Access Tokens (<code>cnf.x5t#S256</code>)
+                    </label>
+                    <div class="field">
+                      <label class="field-label">TLS Client Auth Subject DN</label>
+                      <input class="field-input" type="text" .value=${client.tls_client_auth_subject_dn || ''} @input=${(e) => this._updateField('tls_client_auth_subject_dn', e.target.value)} placeholder="e.g. CN=billing-service,O=Example Corp" />
+                    </div>
+                    <div class="field">
+                      <label class="field-label">TLS Client Auth SAN DNS</label>
+                      <input class="field-input" type="text" .value=${client.tls_client_auth_san_dns || ''} @input=${(e) => this._updateField('tls_client_auth_san_dns', e.target.value)} placeholder="e.g. billing.internal.example.com" />
+                    </div>
+                    <div class="field">
+                      <label class="field-label">TLS Client Auth SAN URI</label>
+                      <input class="field-input" type="text" .value=${client.tls_client_auth_san_uri || ''} @input=${(e) => this._updateField('tls_client_auth_san_uri', e.target.value)} placeholder="e.g. spiffe://example.com/ns/prod/sa/billing" />
+                    </div>
+                    <div class="field">
+                      <label class="field-label">TLS Client Auth SAN IP</label>
+                      <input class="field-input" type="text" .value=${client.tls_client_auth_san_ip || ''} @input=${(e) => this._updateField('tls_client_auth_san_ip', e.target.value)} placeholder="e.g. 10.0.12.4" />
+                    </div>
+                    <div class="field">
+                      <label class="field-label">TLS Client Auth SAN Email</label>
+                      <input class="field-input" type="email" .value=${client.tls_client_auth_san_email || ''} @input=${(e) => this._updateField('tls_client_auth_san_email', e.target.value)} placeholder="e.g. billing-svc@example.com" />
+                    </div>
+                    <div class="field">
+                      <label class="field-label">Import PEM Certificate into Inline JWKS (for <code>self_signed_tls_client_auth</code>)</label>
+                      <textarea
+                        class="field-textarea"
+                        rows="4"
+                        placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"
+                        .value=${this._state.pemInput || ''}
+                        @input=${(e) => this.setState({ pemInput: e.target.value })}
+                      ></textarea>
+                      <div style="margin-top:.5rem">
+                        <c-button variant="secondary" @click=${() => this._importPemToJwks()}>
+                          Add Certificate to Inline JWKS
+                        </c-button>
+                      </div>
+                      <div class="hint">Extracts the certificate into <code>x5c</code> (and computes <code>x5t#S256</code>) inside Inline JWKS above.</div>
                     </div>
                   </div>
 

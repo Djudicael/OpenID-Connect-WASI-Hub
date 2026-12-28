@@ -93,6 +93,38 @@ pub struct AccessTokenExtraClaims {
     pub realm_access: Option<serde_json::Value>,
     /// Effective client roles keyed by OAuth client identifier.
     pub resource_access: Option<serde_json::Value>,
+    /// RFC 8705 §3: X.509 certificate SHA-256 thumbprint for `cnf["x5t#S256"]`.
+    pub mtls_x5t_s256: Option<String>,
+}
+
+/// Build the `cnf` confirmation claim combining DPoP (`jkt`, RFC 9449) and/or
+/// Mutual-TLS (`x5t#S256`, RFC 8705) sender constraints.
+pub fn build_cnf_claim(
+    dpop_jkt: Option<&str>,
+    mtls_x5t_s256: Option<&str>,
+) -> Option<serde_json::Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(jkt) = dpop_jkt
+        && !jkt.is_empty()
+    {
+        map.insert(
+            "jkt".to_string(),
+            serde_json::Value::String(jkt.to_string()),
+        );
+    }
+    if let Some(thumbprint) = mtls_x5t_s256
+        && !thumbprint.is_empty()
+    {
+        map.insert(
+            "x5t#S256".to_string(),
+            serde_json::Value::String(thumbprint.to_string()),
+        );
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(map))
+    }
 }
 
 /// Verified access token claims returned by the token service.
@@ -111,8 +143,7 @@ pub struct VerifiedAccessToken {
     pub iat: i64,
     /// Space-separated scope string.
     pub scope: String,
-    /// Confirmation claim for DPoP-bound tokens (RFC 9449).
-    /// Contains `{"jkt": "<thumbprint>"}` when the token is sender-constrained.
+    /// Confirmation claim for sender-constrained tokens (RFC 9449 `jkt`, RFC 8705 `x5t#S256`).
     pub cnf: Option<serde_json::Value>,
     /// RFC 9396 RAR authorization details granted to this token.
     pub authorization_details: Option<serde_json::Value>,
