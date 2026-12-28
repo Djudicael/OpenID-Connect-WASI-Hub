@@ -18,10 +18,10 @@
     "lit-html": "^3.3.3"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.1",
     "express": "^5.3.0",
     "nodemon": "^3",
-    "playwright": "1.65.2"
+    "playwright": "1.66.1"
   },
   "overrides": {
     "minimatch": "^11.0.10"
