@@ -339,6 +339,7 @@ fn native_http_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .connect_timeout(std::time::Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -352,6 +353,8 @@ async fn gateway_post<T: for<'de> Deserialize<'de>>(
 ) -> Result<T, OidcError> {
     let secret = state.decrypt_sensitive_string(&provider.gateway_secret)?;
     let url = format!("{}/v1/{path}", provider.gateway_url.trim_end_matches('/'));
+    crate::tokens::client_jwks::validate_jwks_uri(&url)
+        .map_err(|_| OidcError::InvalidInput("Forbidden federation gateway URL".into()))?;
     let payload =
         serde_json::to_vec(body).map_err(|error| OidcError::Internal(error.to_string()))?;
 
@@ -387,18 +390,24 @@ async fn gateway_post<T: for<'de> Deserialize<'de>>(
             .map_err(|error| {
                 OidcError::Internal(format!("federation gateway request build failed: {error}"))
             })?;
-        let response = oidc_wasi_http::send(request).await.map_err(|error| {
-            OidcError::Internal(format!("federation gateway request failed: {error}"))
-        })?;
+        let response =
+            oidc_wasi_http::send_with_timeout(request, std::time::Duration::from_secs(10))
+                .await
+                .map_err(|error| {
+                    OidcError::Internal(format!("federation gateway request failed: {error}"))
+                })?;
         if !response.status().is_success() {
             return Err(OidcError::Internal(format!(
                 "federation gateway returned HTTP {}",
                 response.status()
             )));
         }
-        let bytes = oidc_wasi_http::read_body(response).await.map_err(|error| {
-            OidcError::Internal(format!("federation gateway response read failed: {error}"))
-        })?;
+        let bytes =
+            oidc_wasi_http::read_body_with_timeout(response, std::time::Duration::from_secs(10))
+                .await
+                .map_err(|error| {
+                    OidcError::Internal(format!("federation gateway response read failed: {error}"))
+                })?;
         serde_json::from_slice(&bytes).map_err(|error| {
             OidcError::Internal(format!("invalid federation gateway response: {error}"))
         })

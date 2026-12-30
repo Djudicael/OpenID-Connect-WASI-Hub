@@ -54,24 +54,17 @@ impl AuthorizationCodeFlow {
         code_verifier: &str,
         dpop_jkt: Option<&str>,
     ) -> Result<Value, OidcError> {
-        // RFC 6749 §4.1.2: If an authorization code is used more than once,
-        // revoke all tokens previously issued based on that authorization code.
-        // Run outside `with_transaction!` so the revocation commits even though
-        // this call returns `Err` (`invalid_grant`).
-        if let Some(existing) = AuthCodeRepo.find_by_code(conn, code).await?
-            && existing.used
-        {
-            let _ = SessionRepo
-                .revoke_by_user_and_client(conn, existing.user_id, existing.client_id)
-                .await;
-            return Err(OidcError::AuthenticationFailed(
-                "Authorization code has already been used".into(),
-            ));
+        enum CodeOutcome {
+            Reused,
+            Issued(Value),
         }
 
-        with_transaction!(conn, pg_err, {
-            // --- Look up and validate the authorization code ---
-            let auth_code = match AuthCodeRepo.find_by_code(conn, code).await? {
+        let outcome: CodeOutcome = with_transaction!(conn, pg_err, {
+            // --- Look up and lock the authorization code (including already-used rows) ---
+            let auth_code = match AuthCodeRepo
+                .find_by_code_any_state_for_update(conn, code)
+                .await?
+            {
                 Some(ac) => ac,
                 None => {
                     return Err(OidcError::AuthenticationFailed(
@@ -80,9 +73,19 @@ impl AuthorizationCodeFlow {
                 }
             };
 
+            // RFC 6749 §4.1.2: If an authorization code is used more than once,
+            // revoke all tokens previously issued based on that authorization code
+            // and COMMIT the revocation before returning `invalid_grant`.
             if auth_code.used {
+                let _ = SessionRepo
+                    .revoke_by_user_and_client(conn, auth_code.user_id, auth_code.client_id)
+                    .await;
+                return Ok(CodeOutcome::Reused);
+            }
+
+            if auth_code.expires_at <= jiff::Timestamp::now() {
                 return Err(OidcError::AuthenticationFailed(
-                    "Authorization code has already been used".into(),
+                    "Authorization code has expired".into(),
                 ));
             }
 
@@ -115,14 +118,36 @@ impl AuthorizationCodeFlow {
                 ));
             }
 
+            // --- Verify realm and user are still enabled and unblocked ---
+            match oidc_repository::repositories::realm_repo::RealmRepo
+                .find_by_id(conn, auth_code.realm_id)
+                .await?
+            {
+                Some(realm) if realm.enabled => {}
+                _ => {
+                    return Err(OidcError::AuthenticationFailed("Realm is disabled".into()));
+                }
+            }
+
             // --- Mark code as used ---
             AuthCodeRepo.mark_used(conn, auth_code.id).await?;
 
             // --- Fetch user for ID token claims ---
             let user = match UserRepo.find_by_id(conn, auth_code.user_id).await? {
-                Some(u) => u,
+                Some(u) if u.enabled => u,
+                Some(_) => {
+                    return Err(OidcError::AuthenticationFailed("User is disabled".into()));
+                }
                 None => return Err(OidcError::NotFound("user".into())),
             };
+            if oidc_repository::repositories::organization_repo::OrganizationRepo
+                .is_managed_user_blocked(conn, user.id)
+                .await?
+            {
+                return Err(OidcError::AuthorizationDenied(
+                    "User is blocked by organization policy".into(),
+                ));
+            }
 
             // --- Issue tokens ---
             // Compute subject based on client's subject_type
@@ -193,6 +218,7 @@ impl AuthorizationCodeFlow {
                             .then(|| role_claims.resource_access.clone())
                             .flatten(),
                         mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
+                        act: None,
                     }),
                 )
                 .await?;
@@ -285,6 +311,7 @@ impl AuthorizationCodeFlow {
                     }
                 },
                 organization,
+                act: None,
             };
 
             let id_token = token_svc
@@ -340,7 +367,7 @@ impl AuthorizationCodeFlow {
 
             let token_type = if dpop_jkt.is_some() { "DPoP" } else { "Bearer" };
 
-            Ok(json!({
+            Ok(CodeOutcome::Issued(json!({
                 "access_token": access_token,
                 "token_type": token_type,
                 "expires_in": 900,
@@ -348,7 +375,14 @@ impl AuthorizationCodeFlow {
                 "refresh_expires_in": refresh_expires_at.map(|expiry| (expiry - now).as_secs()),
                 "id_token": id_token,
                 "scope": scopes.join(" "),
-            }))
-        })
+            })))
+        })?;
+
+        match outcome {
+            CodeOutcome::Reused => Err(OidcError::AuthenticationFailed(
+                "Authorization code has already been used".into(),
+            )),
+            CodeOutcome::Issued(response) => Ok(response),
+        }
     }
 }

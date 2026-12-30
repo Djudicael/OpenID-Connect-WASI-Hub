@@ -964,6 +964,9 @@ pub async fn create_role(State(state): State<AppState>, auth: AdminAuth, body: S
     if let Some(response) = realm_or_forbidden(&auth, req.realm_id) {
         return response;
     }
+    if !auth.can_grant_permissions(&req.permissions) {
+        return super::forbidden();
+    }
     let mut conn = match connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,
@@ -1230,6 +1233,9 @@ pub async fn update_role(
         role.description = req.description;
     }
     if let Some(v) = req.permissions {
+        if !auth.can_grant_permissions(&v) {
+            return super::forbidden();
+        }
         role.permissions = v;
     }
     if let Err(e) = role.validate() {
@@ -1887,6 +1893,29 @@ pub async fn cleanup_expired(State(state): State<AppState>, auth: AdminAuth) -> 
             tracing::warn!("failed to cleanup expired DPoP replays: {e}");
             0
         });
+    let mfa_ceremonies_deleted = oidc_repository::repositories::mfa_repo::MfaRepo
+        .cleanup_expired(&mut conn)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("failed to cleanup expired MFA ceremonies: {e}");
+            0
+        });
+    let required_action_sessions_deleted =
+        oidc_repository::repositories::required_action_repo::RequiredActionRepo
+            .cleanup_expired(&mut conn)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("failed to cleanup expired required action sessions: {e}");
+                0
+            });
+    let social_login_states_deleted =
+        oidc_repository::repositories::social_login_state_repo::SocialLoginStateRepo
+            .cleanup_stale(&mut conn)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("failed to cleanup stale social login states: {e}");
+                0
+            });
     let audit = oidc_core::models::AuditEvent {
         id: generate_uuid_v7(),
         realm_id: None,
@@ -1911,6 +1940,9 @@ pub async fn cleanup_expired(State(state): State<AppState>, auth: AdminAuth) -> 
             "authorization_grants_deleted": authorization_grants_deleted,
             "saml_entries_deleted": saml_entries_deleted,
             "dpop_replays_deleted": dpop_replays_deleted,
+            "mfa_ceremonies_deleted": mfa_ceremonies_deleted,
+            "required_action_sessions_deleted": required_action_sessions_deleted,
+            "social_login_states_deleted": social_login_states_deleted,
         }),
         ip_address: None,
         user_agent: None,
@@ -1929,7 +1961,11 @@ pub async fn cleanup_expired(State(state): State<AppState>, auth: AdminAuth) -> 
         "auth_codes_deleted": auth_codes_deleted,
         "par_deleted": par_deleted,
         "authorization_grants_deleted": authorization_grants_deleted,
+        "saml_entries_deleted": saml_entries_deleted,
         "dpop_replays_deleted": dpop_replays_deleted,
+        "mfa_ceremonies_deleted": mfa_ceremonies_deleted,
+        "required_action_sessions_deleted": required_action_sessions_deleted,
+        "social_login_states_deleted": social_login_states_deleted,
     }))
     .into_response()
 }

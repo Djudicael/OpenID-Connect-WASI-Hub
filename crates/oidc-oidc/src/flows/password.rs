@@ -498,6 +498,7 @@ impl PasswordFlow {
                 resource_access: role_claims.resource_access,
                 groups: None,
                 organization: None,
+                act: None,
             };
 
             let id_token = token_svc

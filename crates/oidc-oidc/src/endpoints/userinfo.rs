@@ -74,7 +74,7 @@ pub async fn userinfo_post_handler(
         headers.insert(header::AUTHORIZATION, val);
     }
 
-    userinfo_handler_with_headers(State(state), headers).await
+    userinfo_handler_with_method_and_headers(State(state), "POST", headers).await
 }
 
 /// UserInfo endpoint handler accepting the full request `HeaderMap` so both
@@ -84,10 +84,18 @@ pub async fn userinfo_handler_with_headers(
     State(state): State<OidcState>,
     headers: axum::http::HeaderMap,
 ) -> Response {
+    userinfo_handler_with_method_and_headers(State(state), "GET", headers).await
+}
+
+async fn userinfo_handler_with_method_and_headers(
+    State(state): State<OidcState>,
+    http_method: &str,
+    headers: axum::http::HeaderMap,
+) -> Response {
     let authorization = headers.get(header::AUTHORIZATION).cloned();
     let dpop_header = headers.get("DPoP").cloned();
-    let token = match extract_bearer_token(authorization) {
-        Ok(t) => t,
+    let (auth_scheme, token) = match extract_access_token(authorization) {
+        Ok(pair) => pair,
         Err(()) => return unauthorized_response(None),
     };
 
@@ -107,6 +115,10 @@ pub async fn userinfo_handler_with_headers(
 
     // ── Sender-constrained token validation (DPoP RFC 9449 & mTLS RFC 8705) ──
     let mut verified_dpop_proof = None;
+    let has_dpop_binding = claims.cnf.as_ref().and_then(|c| c.get("jkt")).is_some();
+    if auth_scheme == UserInfoAuthScheme::Dpop && !has_dpop_binding {
+        return unauthorized_response(Some("DPoP scheme requires a DPoP-bound token"));
+    }
     if let Some(ref cnf) = claims.cnf {
         // 1. Mutual-TLS certificate-bound token (`cnf.x5t#S256`, RFC 8705 §3)
         if let Some(expected_x5t) = cnf.get("x5t#S256").and_then(|v| v.as_str()) {
@@ -148,14 +160,22 @@ pub async fn userinfo_handler_with_headers(
             let userinfo_endpoint = state.userinfo_endpoint_uri();
             let now = jiff::Timestamp::now().as_second();
 
-            let proof =
-                match verify_dpop_proof(dpop_value, "GET", &userinfo_endpoint, Some(&token), now) {
-                    Ok(p) => p,
-                    Err(_) => return unauthorized_response(Some("Invalid DPoP proof")),
-                };
+            let proof = match verify_dpop_proof(
+                dpop_value,
+                http_method,
+                &userinfo_endpoint,
+                Some(&token),
+                now,
+            ) {
+                Ok(p) => p,
+                Err(_) => return unauthorized_response(Some("Invalid DPoP proof")),
+            };
 
-            // The thumbprint in the proof must match the cnf.jkt in the token
-            if proof.jwk_thumbprint != jkt {
+            // The thumbprint in the proof must match the cnf.jkt in the token (constant-time)
+            use subtle::ConstantTimeEq;
+            if proof.jwk_thumbprint.len() != jkt.len()
+                || !bool::from(proof.jwk_thumbprint.as_bytes().ct_eq(jkt.as_bytes()))
+            {
                 return unauthorized_response(Some("DPoP proof key does not match token binding"));
             }
             verified_dpop_proof = Some(proof);
@@ -403,12 +423,27 @@ fn internal_error_response() -> Response {
         .into_response()
 }
 
-fn extract_bearer_token(header: Option<axum::http::HeaderValue>) -> Result<String, ()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserInfoAuthScheme {
+    Bearer,
+    Dpop,
+}
+
+fn extract_access_token(
+    header: Option<axum::http::HeaderValue>,
+) -> Result<(UserInfoAuthScheme, String), ()> {
     let header = header.ok_or(())?;
     let header_str = header.to_str().map_err(|_| ())?;
     let (scheme, token) = header_str.split_once(' ').ok_or(())?;
-    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
+    let token = token.trim();
+    if token.is_empty() {
         return Err(());
     }
-    Ok(token.to_string())
+    if scheme.eq_ignore_ascii_case("bearer") {
+        Ok((UserInfoAuthScheme::Bearer, token.to_string()))
+    } else if scheme.eq_ignore_ascii_case("dpop") {
+        Ok((UserInfoAuthScheme::Dpop, token.to_string()))
+    } else {
+        Err(())
+    }
 }

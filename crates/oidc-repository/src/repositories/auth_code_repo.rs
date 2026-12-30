@@ -30,6 +30,28 @@ impl AuthCodeRepo {
         row.map(|r| Self::map_row(&r)).transpose()
     }
 
+    /// Find an authorization code regardless of `used` or `expires_at` status,
+    /// locking the row (`FOR UPDATE`) so replay detection (RFC 6749 §4.1.2)
+    /// executes atomically inside a single transaction.
+    pub async fn find_by_code_any_state_for_update(
+        &self,
+        conn: &mut Connection,
+        code: &str,
+    ) -> Result<Option<AuthCode>, OidcError> {
+        let code_hash = oidc_core::utils::sha2_256_hex(code);
+        let sql = r#"
+            SELECT id, code, client_id, user_id, realm_id, redirect_uri,
+                               scope, code_challenge, code_challenge_method, nonce, used, claims_request, display, response_type, acr_values, claims_locales, expires_at, response_mode, authorization_details, resource, auth_acr, auth_amr
+            FROM authorization_codes
+            WHERE code = $1 FOR UPDATE
+        "#;
+        let row = conn
+            .query_one_params(sql, &[&code_hash])
+            .await
+            .map_err(mapper::pg_err)?;
+        row.map(|r| Self::map_row(&r)).transpose()
+    }
+
     /// Insert a new authorization code.
     pub async fn create(&self, conn: &mut Connection, entity: &AuthCode) -> Result<(), OidcError> {
         let code_hash = oidc_core::utils::sha2_256_hex(&entity.code);

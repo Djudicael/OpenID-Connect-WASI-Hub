@@ -907,6 +907,7 @@ pub async fn broker_acs(
         &provider,
         &identity.name_id().value,
         email.as_deref(),
+        true,
         display,
         realm.id,
     )
@@ -915,6 +916,34 @@ pub async fn broker_acs(
         Ok(v) => v,
         Err(e) => return saml_error(StatusCode::FORBIDDEN, e.to_string()),
     };
+    if !user.enabled {
+        return saml_error(StatusCode::FORBIDDEN, "User account is disabled");
+    }
+    if oidc_repository::repositories::organization_repo::OrganizationRepo
+        .is_managed_user_blocked(&mut conn, user.id)
+        .await
+        .unwrap_or(true)
+    {
+        return saml_error(StatusCode::FORBIDDEN, "Account organization is disabled");
+    }
+    // Never let an upstream SAML assertion bypass locally enrolled second factors.
+    let has_local_mfa = oidc_repository::repositories::mfa_repo::MfaRepo
+        .find_totp(&mut conn, user.id)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+        || oidc_repository::repositories::mfa_repo::MfaRepo
+            .list_webauthn(&mut conn, user.id)
+            .await
+            .map(|items| !items.is_empty())
+            .unwrap_or(true);
+    if has_local_mfa {
+        return saml_error(
+            StatusCode::FORBIDDEN,
+            "This account requires multi-factor verification. Use the standard sign-in page.",
+        );
+    }
     if user.given_name.is_none() {
         user.given_name = given
     }

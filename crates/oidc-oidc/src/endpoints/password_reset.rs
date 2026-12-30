@@ -147,45 +147,64 @@ pub async fn password_reset_confirm_handler(
     State(state): State<OidcState>,
     Json(req): Json<PasswordResetConfirmRequest>,
 ) -> Result<Json<PasswordResetConfirmResponse>, OidcError> {
-    // Validate new password strength
-    if req.new_password.len() < 8 {
-        return Err(OidcError::InvalidInput(
-            "Password must be at least 8 characters".to_string(),
-        ));
-    }
-
     let token_hash = sha2_256_hex(&req.token);
 
     let mut conn = state.connect().await?;
 
-    with_transaction!(conn, pg_err, {
-        // Find the reset token
-        let reset_token = match PasswordResetTokenRepo
+    // Validate token, user, realm, and realm password policy before hashing (Argon2id runs outside tx).
+    let (reset_token_id, user_id) = {
+        let reset_token = PasswordResetTokenRepo
             .find_by_token_hash(&mut conn, &token_hash)
             .await
-        {
-            Ok(Some(t)) => t,
-            Ok(None) => return Err(OidcError::InvalidRequest),
-            Err(e) => return Err(OidcError::Internal(e.to_string())),
-        };
+            .map_err(|e| OidcError::Internal(e.to_string()))?
+            .ok_or(OidcError::InvalidRequest)?;
 
-        // Find the user
-        let mut user = match UserRepo.find_by_id(&mut conn, reset_token.user_id).await {
-            Ok(Some(u)) => u,
-            Ok(None) => return Err(OidcError::NotFound("user".into())),
-            Err(e) => return Err(OidcError::Internal(e.to_string())),
-        };
+        let user = UserRepo
+            .find_by_id(&mut conn, reset_token.user_id)
+            .await
+            .map_err(|e| OidcError::Internal(e.to_string()))?
+            .ok_or_else(|| OidcError::NotFound("user".into()))?;
+        if !user.enabled {
+            return Err(OidcError::AuthorizationDenied("Account disabled".into()));
+        }
 
-        // Hash the new password
-        let new_hash = state.hasher.hash(&req.new_password)?;
+        let realm = oidc_repository::repositories::realm_repo::RealmRepo
+            .find_by_id(&mut conn, user.realm_id)
+            .await
+            .map_err(|e| OidcError::Internal(e.to_string()))?
+            .ok_or_else(|| OidcError::NotFound("realm".into()))?;
+        if !realm.enabled {
+            return Err(OidcError::AuthorizationDenied("Realm disabled".into()));
+        }
+
+        // Enforce realm PasswordPolicy (not just hardcoded len >= 8)
+        let policy = oidc_core::models::PasswordPolicy::from_realm_config(&realm.config);
+        if let Err(violation) = policy.validate_password(&req.new_password) {
+            return Err(OidcError::InvalidInput(violation.to_string()));
+        }
+
+        (reset_token.id, user.id)
+    };
+
+    // Hash the new password outside the DB transaction so PgBouncer slots aren't pinned
+    let new_hash = state.hasher.hash(&req.new_password)?;
+
+    with_transaction!(conn, pg_err, {
+        let mut user = UserRepo
+            .find_by_id(&mut conn, user_id)
+            .await?
+            .filter(|u| u.enabled)
+            .ok_or_else(|| OidcError::NotFound("user".into()))?;
+
         user.password_hash = Some(new_hash);
-
-        // Update user
         UserRepo.update(&mut conn, &user).await?;
 
-        // Mark token as used
+        // Mark token as used and revoke all active sessions for security
         PasswordResetTokenRepo
-            .mark_used(&mut conn, reset_token.id)
+            .mark_used(&mut conn, reset_token_id)
+            .await?;
+        oidc_repository::repositories::session_repo::SessionRepo
+            .revoke_by_user_id(&mut conn, user.id)
             .await?;
 
         Ok(Json(PasswordResetConfirmResponse {

@@ -127,6 +127,14 @@ async fn create_key(State(state): State<AppState>, auth: AdminAuth, body: String
         return response;
     }
 
+    if !auth.can_grant_permissions(&req.scopes) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({"error": "forbidden"})),
+        )
+            .into_response();
+    }
+
     let mut conn = match crate::router::admin::connect_for_auth(&state, &auth).await {
         Ok(c) => c,
         Err(r) => return r,

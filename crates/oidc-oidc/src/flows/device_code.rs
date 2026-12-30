@@ -50,8 +50,12 @@ impl DeviceCodeFlow {
                 None => return Err(OidcError::ExpiredToken),
             };
 
-            // --- Verify client matches ---
-            if dc.client_id.to_string() != client_id {
+            // --- Fetch the client first and verify ownership ---
+            let client = match ClientRepo.find_by_client_id(&mut conn, client_id).await? {
+                Some(c) if c.enabled => c,
+                _ => return Err(OidcError::InvalidClient),
+            };
+            if dc.client_id != client.id {
                 return Err(OidcError::InvalidClient);
             }
 
@@ -72,18 +76,32 @@ impl DeviceCodeFlow {
                 return Err(OidcError::AuthorizationPending);
             }
 
+            // --- Verify realm and user are enabled and unblocked ---
+            match oidc_repository::repositories::realm_repo::RealmRepo
+                .find_by_id(&mut conn, dc.realm_id)
+                .await?
+            {
+                Some(realm) if realm.enabled => {}
+                _ => return Err(OidcError::AuthorizationDenied("Realm is disabled".into())),
+            }
+
             // --- Fetch the user who authorized ---
             let user_id = dc.user_id.ok_or(OidcError::AuthorizationPending)?;
             let user = match UserRepo.find_by_id(&mut conn, user_id).await? {
-                Some(u) => u,
+                Some(u) if u.enabled => u,
+                Some(_) => {
+                    return Err(OidcError::AuthorizationDenied("User is disabled".into()));
+                }
                 None => return Err(OidcError::NotFound("user".into())),
             };
-
-            // --- Fetch the client for subject type ---
-            let client = match ClientRepo.find_by_client_id(&mut conn, client_id).await? {
-                Some(c) if c.enabled => c,
-                _ => return Err(OidcError::InvalidClient),
-            };
+            if oidc_repository::repositories::organization_repo::OrganizationRepo
+                .is_managed_user_blocked(&mut conn, user.id)
+                .await?
+            {
+                return Err(OidcError::AuthorizationDenied(
+                    "User is blocked by organization policy".into(),
+                ));
+            }
 
             // --- Mark device code as used ---
             DeviceCodeRepo.mark_used(&mut conn, dc.id).await?;
@@ -146,11 +164,12 @@ impl DeviceCodeFlow {
                             .then(|| role_claims.resource_access.clone())
                             .flatten(),
                         mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
+                        act: None,
                     }),
                 )
                 .await?;
 
-            let at_hash = oidc_core::utils::compute_at_hash(&access_token);
+            let at_hash = token_svc.compute_token_hash(&access_token);
 
             let id_token_extra = IdTokenExtraClaims {
                 custom_claims: mapped_claims.id_token,
@@ -187,6 +206,7 @@ impl DeviceCodeFlow {
                 resource_access: role_claims.resource_access,
                 groups: None,
                 organization,
+                act: None,
             };
 
             let id_token = token_svc

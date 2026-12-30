@@ -132,11 +132,23 @@ pub fn verify_dpop_proof(
         ));
     }
 
-    // Ensure no private key material is present
-    if jwk.get("d").is_some() {
-        return Err(OidcError::InvalidDPoPProof(
-            "DPoP proof jwk must not contain private key material ('d')".into(),
-        ));
+    // Ensure no private key material is present (RSA/EC/OKP private fields)
+    for forbidden in ["d", "p", "q", "dp", "dq", "qi", "oth"] {
+        if jwk.get(forbidden).is_some() {
+            return Err(OidcError::InvalidDPoPProof(format!(
+                "DPoP proof jwk must not contain private key material ('{forbidden}')"
+            )));
+        }
+    }
+
+    // Reject alg mismatch when jwk explicitly advertises an `alg` field
+    if let Some(jwk_alg) = jwk.get("alg").and_then(|v| v.as_str())
+        && jwk_alg != header.alg
+    {
+        return Err(OidcError::InvalidDPoPProof(format!(
+            "DPoP proof jwk alg '{}' does not match header alg '{}'",
+            jwk_alg, header.alg
+        )));
     }
 
     let kty = jwk.get("kty").and_then(|v| v.as_str()).unwrap_or("");
@@ -192,9 +204,12 @@ pub fn verify_dpop_proof(
 
     // ── 11. Validate ath (if access_token provided) ──────────────────────
     if let Some(token) = access_token {
+        use subtle::ConstantTimeEq;
         let expected_ath = compute_ath(token);
         match claims.ath {
-            Some(ref ath) if ath == &expected_ath => {}
+            Some(ref ath)
+                if ath.len() == expected_ath.len()
+                    && bool::from(ath.as_bytes().ct_eq(expected_ath.as_bytes())) => {}
             Some(_) => {
                 return Err(OidcError::InvalidDPoPProof(
                     "DPoP proof ath does not match the access token hash".into(),
@@ -238,6 +253,41 @@ pub fn verify_dpop_proof(
         htu: claims.htu,
         ath: claims.ath,
     })
+}
+
+/// Verify a DPoP proof for Hub self-service endpoints (`/oidc/account/*`, `/oidc/mfa/*`):
+/// validates header `typ`/`alg`/`jwk`, signature, `jti`, `iat` window, `ath`, and that
+/// `htu` shares the Hub issuer origin.
+pub fn verify_dpop_proof_for_self_service(
+    proof_jwt: &str,
+    issuer: &str,
+    access_token: &str,
+    now: i64,
+) -> Result<DpopProof, OidcError> {
+    let parts: Vec<&str> = proof_jwt.split('.').collect();
+    if parts.len() != 3 {
+        return Err(OidcError::InvalidDPoPProof(
+            "DPoP proof must be a compact JWT".into(),
+        ));
+    }
+    let claims_bytes = b64_decode(parts[1]).map_err(|_| {
+        OidcError::InvalidDPoPProof("DPoP proof claims are not valid base64url".into())
+    })?;
+    let claims: DpopClaims = serde_json::from_slice(&claims_bytes).map_err(|e| {
+        OidcError::InvalidDPoPProof(format!("DPoP proof claims are not valid JSON: {e}"))
+    })?;
+    let expected_origin = url::Url::parse(issuer)
+        .ok()
+        .map(|u| u.origin().ascii_serialization());
+    let proof_origin = url::Url::parse(&claims.htu)
+        .ok()
+        .map(|u| u.origin().ascii_serialization());
+    if expected_origin.is_none() || proof_origin != expected_origin {
+        return Err(OidcError::InvalidDPoPProof(
+            "DPoP proof htu origin does not match issuer".into(),
+        ));
+    }
+    verify_dpop_proof(proof_jwt, &claims.htm, &claims.htu, Some(access_token), now)
 }
 
 /// Record a verified DPoP proof's `(jwk_thumbprint, jti)` in PostgreSQL and reject
@@ -359,52 +409,22 @@ pub fn compute_ath(access_token: &str) -> String {
 ///
 /// Per RFC 9449 §4.3: the `htu` claim should match the HTTP URI of the token
 /// endpoint, without query strings and fragments (just scheme + authority + path).
+/// Uses `url::Url::parse` so non-ASCII Unicode case-folding can never panic.
 fn normalize_uri(uri: &str) -> String {
-    // Simple normalization: strip query and fragment
+    if let Ok(mut parsed) = url::Url::parse(uri) {
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.as_str().trim_end_matches('/').to_string();
+    }
+
+    // Fallback for relative or non-URL strings: strip fragment, query, and trailing slash
+    // without slicing by lowercased byte offsets.
     let without_fragment = uri.split('#').next().unwrap_or(uri);
     let without_query = without_fragment
         .split('?')
         .next()
         .unwrap_or(without_fragment);
-
-    // Remove trailing slash for consistent comparison
-    let trimmed = without_query.trim_end_matches('/');
-
-    // Lowercase the scheme and host (but preserve path case)
-    // Handle case-insensitive scheme matching
-    let lower = trimmed.to_lowercase();
-    if lower.starts_with("https://") {
-        // Find the end of the scheme prefix in the original string
-        let scheme_end = trimmed
-            .char_indices()
-            .find(|(_, c)| *c == ':')
-            .map(|(i, _)| i + 3) // skip past ://
-            .unwrap_or(0);
-        let rest = &trimmed[scheme_end..];
-        let authority: String = rest
-            .chars()
-            .take_while(|c| *c != '/')
-            .flat_map(|c| c.to_lowercase())
-            .collect();
-        let path = &rest[authority.len()..];
-        format!("https://{}{}", authority, path)
-    } else if lower.starts_with("http://") {
-        let scheme_end = trimmed
-            .char_indices()
-            .find(|(_, c)| *c == ':')
-            .map(|(i, _)| i + 3) // skip past ://
-            .unwrap_or(0);
-        let rest = &trimmed[scheme_end..];
-        let authority: String = rest
-            .chars()
-            .take_while(|c| *c != '/')
-            .flat_map(|c| c.to_lowercase())
-            .collect();
-        let path = &rest[authority.len()..];
-        format!("http://{}{}", authority, path)
-    } else {
-        trimmed.to_string()
-    }
+    without_query.trim_end_matches('/').to_string()
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -742,6 +762,41 @@ mod tests {
                 "htm should have matched case-insensitively, but got: {}",
                 msg
             );
+        }
+    }
+
+    #[test]
+    fn test_normalize_uri_handles_unicode_case_expansion_without_panic() {
+        // Turkish dotted capital I ('İ') expands in UTF-8 byte length when lowercased.
+        let normalized = normalize_uri("https://example.com/İ/Token?a=1#frag");
+        assert!(normalized.starts_with("https://example.com/"));
+        assert!(!normalized.contains('?'));
+        assert!(!normalized.contains('#'));
+    }
+
+    #[test]
+    fn test_verify_dpop_proof_rejects_mismatched_jwk_alg_and_private_crt_params() {
+        for bad_jwk in [
+            serde_json::json!({"kty": "RSA", "n": "abc", "e": "AQAB", "alg": "EdDSA"}),
+            serde_json::json!({"kty": "RSA", "n": "abc", "e": "AQAB", "p": "secret-prime"}),
+            serde_json::json!({"kty": "RSA", "n": "abc", "e": "AQAB", "q": "secret-prime"}),
+        ] {
+            let header = serde_json::json!({
+                "typ": "dpop+jwt",
+                "alg": "RS256",
+                "jwk": bad_jwk
+            });
+            let claims = serde_json::json!({
+                "jti": "test-id",
+                "htm": "POST",
+                "htu": "https://example.com/token",
+                "iat": 1000
+            });
+            let header_b64 = b64_encode(serde_json::to_vec(&header).unwrap().as_slice());
+            let claims_b64 = b64_encode(serde_json::to_vec(&claims).unwrap().as_slice());
+            let jwt = format!("{}.{}.fakesig", header_b64, claims_b64);
+            let result = verify_dpop_proof(&jwt, "POST", "https://example.com/token", None, 1000);
+            assert!(result.is_err(), "expected rejection for JWK");
         }
     }
 }

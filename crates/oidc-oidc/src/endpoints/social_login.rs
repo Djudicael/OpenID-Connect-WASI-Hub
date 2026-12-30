@@ -402,6 +402,10 @@ pub async fn social_login_callback_handler(
         .get("email")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let upstream_email_verified = upstream_userinfo
+        .get("email_verified")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let upstream_name = upstream_userinfo
         .get("name")
         .and_then(|v| v.as_str())
@@ -421,6 +425,7 @@ pub async fn social_login_callback_handler(
         &provider,
         &upstream_subject,
         upstream_email.as_deref(),
+        upstream_email_verified,
         upstream_name.as_deref(),
         realm.id,
     )
@@ -436,6 +441,25 @@ pub async fn social_login_callback_handler(
                 .into_response();
         }
     };
+
+    if !user.enabled {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            "User account is disabled",
+        )
+            .into_response();
+    }
+    if oidc_repository::repositories::organization_repo::OrganizationRepo
+        .is_managed_user_blocked(&mut conn, user.id)
+        .await
+        .unwrap_or(true)
+    {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            "Account organization is disabled",
+        )
+            .into_response();
+    }
 
     // Issue local OIDC tokens for the browser session and create a local authorization code.
     // Never let an upstream login bypass locally enrolled second factors.
@@ -458,7 +482,16 @@ pub async fn social_login_callback_handler(
             .into_response();
     }
 
-    let subject = user.id.to_string();
+    let subject = if local_client.subject_type == "pairwise" {
+        let sector = oidc_core::utils::extract_sector_identifier(
+            local_client.sector_identifier_uri.as_deref(),
+            &local_client.redirect_uris,
+        )
+        .unwrap_or_default();
+        oidc_core::utils::compute_pairwise_sub(&user.id.to_string(), &sector, &state.pairwise_salt)
+    } else {
+        user.id.to_string()
+    };
     let audience = local_client.client_id.clone();
 
     let sid = oidc_core::utils::generate_sid().unwrap_or_default();
@@ -568,6 +601,7 @@ pub async fn social_login_callback_handler(
                     .then(|| role_claims.resource_access.clone())
                     .flatten(),
                 mtls_x5t_s256: None,
+                act: None,
             }),
         )
         .await
@@ -822,6 +856,7 @@ fn native_http_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .connect_timeout(std::time::Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -835,6 +870,8 @@ async fn exchange_code_for_tokens(
     realm_name: &str,
     provider_alias: &str,
 ) -> Result<serde_json::Value, oidc_core::OidcError> {
+    crate::tokens::client_jwks::validate_jwks_uri(&provider.token_url)
+        .map_err(|_| oidc_core::OidcError::InvalidInput("Forbidden upstream token_url".into()))?;
     let redirect_uri = format!(
         "{}/realms/{}/protocol/openid-connect/social/{}/callback",
         state.issuer, realm_name, provider_alias
@@ -863,6 +900,12 @@ async fn exchange_code_for_tokens(
             .map_err(|e| {
                 oidc_core::OidcError::Internal(format!("Upstream token request failed: {e}"))
             })?;
+        if !response.status().is_success() {
+            return Err(oidc_core::OidcError::AuthenticationFailed(format!(
+                "Upstream token endpoint returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
 
         let json: serde_json::Value = response.json().await.map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream token response parse failed: {e}"))
@@ -878,13 +921,25 @@ async fn exchange_code_for_tokens(
             .body(oidc_wasi_http::Body::from(body.into_bytes()))
             .map_err(|e| oidc_core::OidcError::Internal(format!("Request build failed: {e}")))?;
 
-        let response = oidc_wasi_http::send(request).await.map_err(|e| {
-            oidc_core::OidcError::Internal(format!("Upstream token request failed: {e}"))
-        })?;
+        let response =
+            oidc_wasi_http::send_with_timeout(request, std::time::Duration::from_secs(10))
+                .await
+                .map_err(|e| {
+                    oidc_core::OidcError::Internal(format!("Upstream token request failed: {e}"))
+                })?;
+        if !response.status().is_success() {
+            return Err(oidc_core::OidcError::AuthenticationFailed(format!(
+                "Upstream token endpoint returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
 
-        let body_bytes = oidc_wasi_http::read_body(response).await.map_err(|e| {
-            oidc_core::OidcError::Internal(format!("Upstream token body read failed: {e}"))
-        })?;
+        let body_bytes =
+            oidc_wasi_http::read_body_with_timeout(response, std::time::Duration::from_secs(10))
+                .await
+                .map_err(|e| {
+                    oidc_core::OidcError::Internal(format!("Upstream token body read failed: {e}"))
+                })?;
 
         let json: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream token response parse failed: {e}"))
@@ -900,6 +955,9 @@ async fn get_upstream_userinfo(
     provider: &IdentityProvider,
     access_token: &str,
 ) -> Result<serde_json::Value, oidc_core::OidcError> {
+    crate::tokens::client_jwks::validate_jwks_uri(&provider.userinfo_url).map_err(|_| {
+        oidc_core::OidcError::InvalidInput("Forbidden upstream userinfo_url".into())
+    })?;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _state = state; // suppress unused warning
@@ -912,6 +970,12 @@ async fn get_upstream_userinfo(
             .map_err(|e| {
                 oidc_core::OidcError::Internal(format!("Upstream userinfo request failed: {e}"))
             })?;
+        if !response.status().is_success() {
+            return Err(oidc_core::OidcError::AuthenticationFailed(format!(
+                "Upstream userinfo endpoint returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
 
         let json: serde_json::Value = response.json().await.map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream userinfo parse failed: {e}"))
@@ -928,13 +992,27 @@ async fn get_upstream_userinfo(
             .body(oidc_wasi_http::Body::from(Vec::new()))
             .map_err(|e| oidc_core::OidcError::Internal(format!("Request build failed: {e}")))?;
 
-        let response = oidc_wasi_http::send(request).await.map_err(|e| {
-            oidc_core::OidcError::Internal(format!("Upstream userinfo request failed: {e}"))
-        })?;
+        let response =
+            oidc_wasi_http::send_with_timeout(request, std::time::Duration::from_secs(10))
+                .await
+                .map_err(|e| {
+                    oidc_core::OidcError::Internal(format!("Upstream userinfo request failed: {e}"))
+                })?;
+        if !response.status().is_success() {
+            return Err(oidc_core::OidcError::AuthenticationFailed(format!(
+                "Upstream userinfo endpoint returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
 
-        let body_bytes = oidc_wasi_http::read_body(response).await.map_err(|e| {
-            oidc_core::OidcError::Internal(format!("Upstream userinfo body read failed: {e}"))
-        })?;
+        let body_bytes =
+            oidc_wasi_http::read_body_with_timeout(response, std::time::Duration::from_secs(10))
+                .await
+                .map_err(|e| {
+                    oidc_core::OidcError::Internal(format!(
+                        "Upstream userinfo body read failed: {e}"
+                    ))
+                })?;
 
         let json: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| {
             oidc_core::OidcError::Internal(format!("Upstream userinfo parse failed: {e}"))
@@ -950,6 +1028,7 @@ pub(crate) async fn find_or_create_local_user(
     provider: &IdentityProvider,
     upstream_subject: &str,
     upstream_email: Option<&str>,
+    upstream_email_verified: bool,
     upstream_name: Option<&str>,
     realm_id: uuid::Uuid,
 ) -> Result<(User, bool), oidc_core::OidcError> {
@@ -969,8 +1048,10 @@ pub(crate) async fn find_or_create_local_user(
             .ok_or_else(|| oidc_core::OidcError::NotFound("linked user not found".into()));
     }
 
-    // 2. If link_users_by_email is enabled, try to find a user by email
+    // 2. If link_users_by_email is enabled, require verified upstream email before auto-linking
+    // to prevent account takeover via unverified email claims.
     if provider.link_users_by_email
+        && upstream_email_verified
         && let Some(email) = upstream_email
         && let Some(user) = UserRepo.find_by_email(conn, realm_id, email).await?
     {
@@ -1002,7 +1083,7 @@ pub(crate) async fn find_or_create_local_user(
             id: generate_uuid_v7(),
             realm_id,
             email: email.clone(),
-            email_verified: upstream_email.is_some(),
+            email_verified: upstream_email.is_some() && upstream_email_verified,
             username,
             password_hash: None, // Federated users don't have local passwords
             given_name: upstream_name.map(|s| s.to_string()),

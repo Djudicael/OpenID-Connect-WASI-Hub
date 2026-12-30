@@ -10,10 +10,7 @@ use oidc_core::{
     traits::hasher::{Argon2idHasher, Hasher},
     utils::{generate_opaque_token, generate_uuid_v7, sha2_256_hex},
 };
-use oidc_repository::{
-    Connection,
-    repositories::{mfa_repo::MfaRepo, session_repo::SessionRepo, user_repo::UserRepo},
-};
+use oidc_repository::{Connection, repositories::mfa_repo::MfaRepo};
 use passkey_auth::{
     Attachment, AuthenticationResponse, AuthenticationState, PasskeyCredential,
     RegistrationResponse, RegistrationState, Webauthn,
@@ -183,27 +180,9 @@ fn valid_ceremony(c: &MfaCeremony, user_id: Uuid, purpose: &str) -> Result<(), O
 }
 
 async fn current_user(state: &OidcState, headers: &HeaderMap) -> Result<User, OidcError> {
-    let mut conn = state.connect().await?;
-    if let Some(raw) = headers
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    {
-        state
-            .verify_access_token_with_claims_any_issuer(raw)
-            .await?;
-        if let Some(session) = SessionRepo
-            .find_by_access_token_hash(&mut conn, &sha2_256_hex(raw))
-            .await?
-            && let Some(user_id) = session.user_id
-            && let Some(user) = UserRepo.find_by_id(&mut conn, user_id).await?
-        {
-            return Ok(user);
-        }
-    }
-    Err(OidcError::AuthenticationFailed(
-        "Authentication required".into(),
-    ))
+    Ok(crate::endpoints::account::current_account(state, headers)
+        .await?
+        .user)
 }
 
 async fn enrollment_user(state: &OidcState, headers: &HeaderMap) -> Result<User, OidcError> {
@@ -228,33 +207,19 @@ async fn enrollment_user(state: &OidcState, headers: &HeaderMap) -> Result<User,
 }
 
 async fn current_mfa_user(state: &OidcState, headers: &HeaderMap) -> Result<User, OidcError> {
-    let raw = headers
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or_else(|| OidcError::AuthenticationFailed("Authentication required".into()))?;
-    state
-        .verify_access_token_with_claims_any_issuer(raw)
-        .await?;
-    let mut conn = state.connect().await?;
-    let session = SessionRepo
-        .find_by_access_token_hash(&mut conn, &sha2_256_hex(raw))
-        .await?
-        .ok_or_else(|| OidcError::AuthenticationFailed("Active session required".into()))?;
-    if session.acr != oidc_core::utils::ACR_SILVER
-        || !session.amr.iter().any(|v| v == oidc_core::utils::AMR_MFA)
+    let ctx = crate::endpoints::account::current_account(state, headers).await?;
+    if ctx.session.acr != oidc_core::utils::ACR_SILVER
+        || !ctx
+            .session
+            .amr
+            .iter()
+            .any(|v| v == oidc_core::utils::AMR_MFA)
     {
         return Err(OidcError::AuthorizationDenied(
             "Complete MFA again before changing recovery methods".into(),
         ));
     }
-    let user_id = session
-        .user_id
-        .ok_or_else(|| OidcError::AuthenticationFailed("User session required".into()))?;
-    UserRepo
-        .find_by_id(&mut conn, user_id)
-        .await?
-        .ok_or_else(|| OidcError::AuthenticationFailed("User not found".into()))
+    Ok(ctx.user)
 }
 
 fn recovery_plaintext() -> Result<String, OidcError> {
@@ -348,40 +313,56 @@ pub async fn totp_finish_handler(
     let user = enrollment_user(&state, &headers).await?;
     let mut conn = state.connect().await?;
     let hash = sha2_256_hex(&req.ceremony_token);
-    let c = MfaRepo
-        .find_ceremony_for_update(&mut conn, &hash)
-        .await?
-        .ok_or_else(|| {
-            OidcError::AuthenticationFailed("MFA challenge is invalid or expired".into())
+
+    enum TotpFinishOutcome {
+        InvalidCode,
+        Enrolled(Vec<String>),
+    }
+
+    let outcome: TotpFinishOutcome =
+        oidc_repository::with_transaction!(conn, oidc_repository::mapper::pg_err, {
+            let c = MfaRepo
+                .find_ceremony_for_update(&mut conn, &hash)
+                .await?
+                .ok_or_else(|| {
+                    OidcError::AuthenticationFailed("MFA challenge is invalid or expired".into())
+                })?;
+            valid_ceremony(&c, user.id, "totp_enrollment")?;
+            let encrypted = c
+                .state
+                .get("secret")
+                .and_then(Value::as_str)
+                .ok_or_else(|| OidcError::Internal("TOTP enrollment state is incomplete".into()))?;
+            let secret = state.decrypt_sensitive_value(encrypted)?;
+            let Some(matched_step) =
+                matching_totp_step(&secret, req.code.trim(), Timestamp::now().as_second())
+            else {
+                MfaRepo.fail_ceremony(&mut conn, c.id).await?;
+                return Ok(TotpFinishOutcome::InvalidCode);
+            };
+            let value = TotpCredential {
+                id: generate_uuid_v7(),
+                user_id: user.id,
+                secret_encrypted: encrypted.into(),
+                label: req.label.unwrap_or_else(|| "Authenticator app".into()),
+                created_at: Timestamp::now(),
+                last_used_at: None,
+                last_used_step: Some(matched_step),
+            };
+            MfaRepo.save_totp(&mut conn, &value).await?;
+            MfaRepo.use_ceremony(&mut conn, c.id).await?;
+            let codes = replace_recovery(&mut conn, user.id).await?;
+            Ok(TotpFinishOutcome::Enrolled(codes))
         })?;
-    valid_ceremony(&c, user.id, "totp_enrollment")?;
-    let encrypted = c
-        .state
-        .get("secret")
-        .and_then(Value::as_str)
-        .ok_or_else(|| OidcError::Internal("TOTP enrollment state is incomplete".into()))?;
-    let secret = state.decrypt_sensitive_value(encrypted)?;
-    let Some(matched_step) =
-        matching_totp_step(&secret, req.code.trim(), Timestamp::now().as_second())
-    else {
-        MfaRepo.fail_ceremony(&mut conn, c.id).await?;
-        return Err(OidcError::AuthenticationFailed(
+
+    match outcome {
+        TotpFinishOutcome::InvalidCode => Err(OidcError::AuthenticationFailed(
             "Invalid authenticator code".into(),
-        ));
-    };
-    let value = TotpCredential {
-        id: generate_uuid_v7(),
-        user_id: user.id,
-        secret_encrypted: encrypted.into(),
-        label: req.label.unwrap_or_else(|| "Authenticator app".into()),
-        created_at: Timestamp::now(),
-        last_used_at: None,
-        last_used_step: Some(matched_step),
-    };
-    MfaRepo.save_totp(&mut conn, &value).await?;
-    MfaRepo.use_ceremony(&mut conn, c.id).await?;
-    let codes = replace_recovery(&mut conn, user.id).await?;
-    Ok(Json(json!({"enabled":true,"recovery_codes":codes})))
+        )),
+        TotpFinishOutcome::Enrolled(codes) => {
+            Ok(Json(json!({"enabled":true,"recovery_codes":codes})))
+        }
+    }
 }
 
 pub async fn webauthn_start_handler(
@@ -434,37 +415,44 @@ pub async fn webauthn_finish_handler(
 ) -> Result<Json<Value>, OidcError> {
     let user = enrollment_user(&state, &headers).await?;
     let mut conn = state.connect().await?;
-    let c = MfaRepo
-        .find_ceremony_for_update(&mut conn, &sha2_256_hex(&req.ceremony_token))
-        .await?
-        .ok_or_else(|| {
-            OidcError::AuthenticationFailed("MFA challenge is invalid or expired".into())
+    let ceremony_hash = sha2_256_hex(&req.ceremony_token);
+    let (value, recovery) =
+        oidc_repository::with_transaction!(conn, oidc_repository::mapper::pg_err, {
+            let c = MfaRepo
+                .find_ceremony_for_update(&mut conn, &ceremony_hash)
+                .await?
+                .ok_or_else(|| {
+                    OidcError::AuthenticationFailed("MFA challenge is invalid or expired".into())
+                })?;
+            valid_ceremony(&c, user.id, "webauthn_enrollment")?;
+            let registration_state: RegistrationState = serde_json::from_value(c.state.clone())
+                .map_err(|e| OidcError::Internal(e.to_string()))?;
+            let credential = webauthn(&state)?
+                .finish_registration(&registration_state, &req.response)
+                .map_err(|_| {
+                    OidcError::AuthenticationFailed(
+                        "Passkey registration could not be verified".into(),
+                    )
+                })?;
+            let value = WebauthnCredential {
+                id: generate_uuid_v7(),
+                user_id: user.id,
+                credential_id: credential.id.to_b64url(),
+                credential: serde_json::to_value(&credential)
+                    .map_err(|e| OidcError::Internal(e.to_string()))?,
+                label: req.label.unwrap_or_else(|| "Passkey".into()),
+                created_at: Timestamp::now(),
+                last_used_at: None,
+            };
+            MfaRepo.save_webauthn(&mut conn, &value).await?;
+            MfaRepo.use_ceremony(&mut conn, c.id).await?;
+            let recovery = if MfaRepo.recovery_code_count(&mut conn, user.id).await? == 0 {
+                Some(replace_recovery(&mut conn, user.id).await?)
+            } else {
+                None
+            };
+            Ok((value, recovery))
         })?;
-    valid_ceremony(&c, user.id, "webauthn_enrollment")?;
-    let registration_state: RegistrationState =
-        serde_json::from_value(c.state.clone()).map_err(|e| OidcError::Internal(e.to_string()))?;
-    let credential = webauthn(&state)?
-        .finish_registration(&registration_state, &req.response)
-        .map_err(|_| {
-            OidcError::AuthenticationFailed("Passkey registration could not be verified".into())
-        })?;
-    let value = WebauthnCredential {
-        id: generate_uuid_v7(),
-        user_id: user.id,
-        credential_id: credential.id.to_b64url(),
-        credential: serde_json::to_value(&credential)
-            .map_err(|e| OidcError::Internal(e.to_string()))?,
-        label: req.label.unwrap_or_else(|| "Passkey".into()),
-        created_at: Timestamp::now(),
-        last_used_at: None,
-    };
-    MfaRepo.save_webauthn(&mut conn, &value).await?;
-    MfaRepo.use_ceremony(&mut conn, c.id).await?;
-    let recovery = if MfaRepo.recovery_code_count(&mut conn, user.id).await? == 0 {
-        Some(replace_recovery(&mut conn, user.id).await?)
-    } else {
-        None
-    };
     Ok(Json(
         json!({"credential":{"id":value.id,"label":value.label,"created_at":value.created_at},"recovery_codes":recovery}),
     ))

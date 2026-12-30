@@ -78,6 +78,8 @@ pub struct IdTokenExtraClaims {
     pub groups: Option<Vec<String>>,
     /// Organizations selected by the granted `organization` scope.
     pub organization: Option<serde_json::Value>,
+    /// RFC 8693 §4.1: Actor claim representing delegation chain (`{"sub": "...", "act": ...}`).
+    pub act: Option<serde_json::Value>,
 }
 
 /// Optional claims to include in an access token.
@@ -95,6 +97,8 @@ pub struct AccessTokenExtraClaims {
     pub resource_access: Option<serde_json::Value>,
     /// RFC 8705 §3: X.509 certificate SHA-256 thumbprint for `cnf["x5t#S256"]`.
     pub mtls_x5t_s256: Option<String>,
+    /// RFC 8693 §4.1: Actor claim representing delegation chain (`{"sub": "...", "act": ...}`).
+    pub act: Option<serde_json::Value>,
 }
 
 /// Build the `cnf` confirmation claim combining DPoP (`jkt`, RFC 9449) and/or
@@ -145,6 +149,8 @@ pub struct VerifiedAccessToken {
     pub scope: String,
     /// Confirmation claim for sender-constrained tokens (RFC 9449 `jkt`, RFC 8705 `x5t#S256`).
     pub cnf: Option<serde_json::Value>,
+    /// RFC 8693 §4.1: Actor claim representing delegation chain.
+    pub act: Option<serde_json::Value>,
     /// RFC 9396 RAR authorization details granted to this token.
     pub authorization_details: Option<serde_json::Value>,
     /// Organizations selected when the token was issued.

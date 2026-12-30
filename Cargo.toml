@@ -15,19 +15,19 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Workspace crates
-oidc-core = { version = "0.4.0", path = "crates/oidc-core" }
-oidc-repository = { version = "0.4.0", path = "crates/oidc-repository" }
-oidc-oidc = { version = "0.4.0", path = "crates/oidc-oidc" }
-oidc-apikey = { version = "0.4.0", path = "crates/oidc-apikey" }
-openid-connect-wasi = { version = "0.4.0", path = "crates/openid-connect-wasi" }
-oidc-wasi-http = { version = "0.4.0", path = "crates/oidc-wasi-http" }
+oidc-core = { version = "0.5.0", path = "crates/oidc-core" }
+oidc-repository = { version = "0.5.0", path = "crates/oidc-repository" }
+oidc-oidc = { version = "0.5.0", path = "crates/oidc-oidc" }
+oidc-apikey = { version = "0.5.0", path = "crates/oidc-apikey" }
+openid-connect-wasi = { version = "0.5.0", path = "crates/openid-connect-wasi" }
+oidc-wasi-http = { version = "0.5.0", path = "crates/oidc-wasi-http" }
 
 # Async / WASI
 wasip3 = { version = "0.11", features = ["http-compat"] }
@@ -118,6 +118,7 @@ hmac = "0.13"
 sha1 = "0.11"
 passkey-auth = { version = "0.3.2", features = ["pqc"] }
 subtle = "2"
+zeroize = "1"
 pkcs8 = { version = "0.11", features = ["pem"] }
 
 # Dev / Tooling
@@ -128,3 +129,10 @@ rustainers = "0.15"
 
 # Time / Random / Encoding
 rand = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

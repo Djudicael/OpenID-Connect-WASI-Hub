@@ -6,7 +6,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Path;
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
@@ -14,24 +14,51 @@ const ADMIN_INDEX_HTML: &str = include_str!("../../../front/admin/dist/index.htm
 const ADMIN_BUNDLE_JS: &[u8] = include_bytes!("../../../front/admin/dist/js/index.js");
 const ADMIN_BUNDLE_CSS: &[u8] = include_bytes!("../../../front/admin/dist/style/bundle.css");
 
+/// Exact hashed bundle filenames extracted from `dist/index.html` at compile time.
+const EXACT_JS_HASHED: &str = env!("OIDC_ADMIN_JS_HASHED");
+const EXACT_CSS_HASHED: &str = env!("OIDC_ADMIN_CSS_HASHED");
+
 const CACHE_CONTROL_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const CACHE_CONTROL_UNHASHED: &str = "public, max-age=300";
 const ADMIN_CSP: &str = "default-src 'self'; script-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';";
+const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=()";
 
 pub fn app_router() -> Router {
     Router::new()
+        .route("/health", get(health_handler))
+        .route("/health/live", get(health_handler))
         .route("/", get(admin_index_handler))
         .route("/index.html", get(admin_index_handler))
         .route("/admin", get(admin_index_handler))
         .route("/admin/", get(admin_index_handler))
-        .route("/admin/{*path}", get(admin_index_handler))
+        .route("/admin/{*path}", get(admin_subpath_handler))
         .route("/js/{*path}", get(admin_javascript_handler))
         .route("/style/{*path}", get(admin_stylesheet_handler))
         .route("/{*path}", get(admin_spa_fallback_handler))
 }
 
+async fn health_handler() -> Response {
+    let mut response = (StatusCode::OK, "{\"status\":\"ok\"}").into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    apply_common_security_headers(headers);
+    response
+}
+
 async fn admin_index_handler() -> Response {
     admin_index_response()
+}
+
+async fn admin_subpath_handler(Path(path): Path<String>) -> Response {
+    if is_admin_spa_path(&path) {
+        admin_index_response()
+    } else {
+        not_found()
+    }
 }
 
 async fn admin_spa_fallback_handler(Path(path): Path<String>) -> Response {
@@ -42,46 +69,51 @@ async fn admin_spa_fallback_handler(Path(path): Path<String>) -> Response {
     }
 }
 
-async fn admin_javascript_handler(Path(path): Path<String>) -> Response {
-    if is_hashed_admin_javascript_path(&path) {
+async fn admin_javascript_handler(Path(path): Path<String>, req_headers: HeaderMap) -> Response {
+    if is_exact_hashed_asset(&path, EXACT_JS_HASHED) {
         static_asset_response(
+            &req_headers,
             "text/javascript; charset=utf-8",
             ADMIN_BUNDLE_JS,
             CACHE_CONTROL_IMMUTABLE,
+            EXACT_JS_HASHED,
         )
     } else if path == "index.js" {
         static_asset_response(
+            &req_headers,
             "text/javascript; charset=utf-8",
             ADMIN_BUNDLE_JS,
             CACHE_CONTROL_UNHASHED,
+            EXACT_JS_HASHED,
         )
     } else {
         not_found()
     }
 }
 
-async fn admin_stylesheet_handler(Path(path): Path<String>) -> Response {
-    if is_hashed_admin_stylesheet_path(&path) {
+async fn admin_stylesheet_handler(Path(path): Path<String>, req_headers: HeaderMap) -> Response {
+    if is_exact_hashed_asset(&path, EXACT_CSS_HASHED) {
         static_asset_response(
+            &req_headers,
             "text/css; charset=utf-8",
             ADMIN_BUNDLE_CSS,
             CACHE_CONTROL_IMMUTABLE,
+            EXACT_CSS_HASHED,
         )
-    } else if is_admin_stylesheet_path(&path) {
+    } else if matches!(path.as_str(), "main.css" | "bundle.css") {
         static_asset_response(
+            &req_headers,
             "text/css; charset=utf-8",
             ADMIN_BUNDLE_CSS,
             CACHE_CONTROL_UNHASHED,
+            EXACT_CSS_HASHED,
         )
     } else {
         not_found()
     }
 }
 
-fn admin_index_response() -> Response {
-    let mut response = axum::response::Html(ADMIN_INDEX_HTML).into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+fn apply_common_security_headers(headers: &mut HeaderMap) {
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -92,17 +124,66 @@ fn admin_index_response() -> Response {
         HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
     headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static(PERMISSIONS_POLICY),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-xss-protection"),
+        HeaderValue::from_static("0"),
+    );
+}
+
+fn admin_index_response() -> Response {
+    let mut response = axum::response::Html(ADMIN_INDEX_HTML).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(ADMIN_CSP),
     );
+    apply_common_security_headers(headers);
     response
 }
 
 fn static_asset_response(
+    req_headers: &HeaderMap,
     content_type: &'static str,
     body: &'static [u8],
     cache_control: &'static str,
+    etag_seed: &str,
 ) -> Response {
+    let etag = if etag_seed.is_empty() {
+        format!("\"{}\"", body.len())
+    } else {
+        format!("\"{etag_seed}\"")
+    };
+
+    if req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag || v.trim() == "*")
+    {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
+        if let Ok(val) = HeaderValue::from_str(&etag) {
+            headers.insert(header::ETAG, val);
+        }
+        apply_common_security_headers(headers);
+        return response;
+    }
+
     let mut response = Response::new(Body::from(body));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -110,44 +191,26 @@ fn static_asset_response(
         header::CACHE_CONTROL,
         HeaderValue::from_static(cache_control),
     );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
+    if let Ok(val) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, val);
+    }
+    apply_common_security_headers(headers);
     response
 }
 
 fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, "not found").into_response()
+    let mut response = (StatusCode::NOT_FOUND, "not found").into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    apply_common_security_headers(headers);
+    response
 }
 
-fn is_hex_hash(segment: &str) -> bool {
-    (6..=64).contains(&segment.len()) && segment.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn is_hashed_admin_javascript_path(path: &str) -> bool {
-    let Some(file) = path.rsplit('/').next() else {
-        return false;
-    };
-    file.strip_prefix("index.")
-        .and_then(|rest| rest.strip_suffix(".js"))
-        .is_some_and(is_hex_hash)
-}
-
-fn is_hashed_admin_stylesheet_path(path: &str) -> bool {
-    let Some(file) = path.rsplit('/').next() else {
-        return false;
-    };
-    file.strip_prefix("bundle.")
-        .and_then(|rest| rest.strip_suffix(".css"))
-        .is_some_and(is_hex_hash)
-}
-
-fn is_admin_stylesheet_path(path: &str) -> bool {
-    matches!(
-        path.rsplit('/').next(),
-        Some("main.css") | Some("bundle.css")
-    ) || is_hashed_admin_stylesheet_path(path)
+/// Only serve `immutable` hashed assets when the requested path matches the
+/// exact compile-time hashed filename embedded in `dist/index.html` (prevents
+/// rolling-update cache mismatch and CDN cache poisoning with arbitrary hex URLs).
+fn is_exact_hashed_asset(path: &str, exact_filename: &str) -> bool {
+    !exact_filename.is_empty() && !path.contains('/') && path == exact_filename
 }
 
 fn is_admin_spa_path(path: &str) -> bool {
@@ -182,10 +245,7 @@ fn is_admin_spa_path(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        is_admin_spa_path, is_admin_stylesheet_path, is_hashed_admin_javascript_path,
-        is_hashed_admin_stylesheet_path,
-    };
+    use super::{EXACT_CSS_HASHED, EXACT_JS_HASHED, is_admin_spa_path, is_exact_hashed_asset};
 
     #[test]
     fn admin_spa_fallback_skips_backend_and_file_routes() {
@@ -209,20 +269,22 @@ mod tests {
     }
 
     #[test]
-    fn stylesheet_handler_accepts_bundled_aliases() {
-        assert!(is_admin_stylesheet_path("main.css"));
-        assert!(is_admin_stylesheet_path("bundle.css"));
-        assert!(is_admin_stylesheet_path("bundle.bfd6f784.css"));
-        assert!(is_hashed_admin_stylesheet_path("bundle.bfd6f784.css"));
-        assert!(!is_hashed_admin_stylesheet_path("bundle.css"));
-        assert!(!is_admin_stylesheet_path("theme.css"));
-    }
-
-    #[test]
-    fn javascript_handler_recognizes_hashed_bundles() {
-        assert!(is_hashed_admin_javascript_path("index.a1b2c3d4.js"));
-        assert!(!is_hashed_admin_javascript_path("index.js"));
-        assert!(!is_hashed_admin_javascript_path("index.nothex!.js"));
+    fn hashed_assets_only_match_exact_compile_time_filename() {
+        if !EXACT_JS_HASHED.is_empty() {
+            assert!(is_exact_hashed_asset(EXACT_JS_HASHED, EXACT_JS_HASHED));
+            assert!(!is_exact_hashed_asset("index.deadbeef.js", EXACT_JS_HASHED));
+            assert!(!is_exact_hashed_asset(
+                &format!("sub/{EXACT_JS_HASHED}"),
+                EXACT_JS_HASHED
+            ));
+        }
+        if !EXACT_CSS_HASHED.is_empty() {
+            assert!(is_exact_hashed_asset(EXACT_CSS_HASHED, EXACT_CSS_HASHED));
+            assert!(!is_exact_hashed_asset(
+                "bundle.deadbeef.css",
+                EXACT_CSS_HASHED
+            ));
+        }
     }
 }
 

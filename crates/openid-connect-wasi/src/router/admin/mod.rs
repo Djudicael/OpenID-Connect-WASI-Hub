@@ -45,6 +45,9 @@ pub fn bad_request() -> Response {
 pub fn conflict() -> Response {
     (StatusCode::CONFLICT, Json(json!({"error": "duplicate"}))).into_response()
 }
+pub fn forbidden() -> Response {
+    (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden"}))).into_response()
+}
 
 /// Build the admin API sub-router.
 pub fn router() -> Router<AppState> {
@@ -473,6 +476,7 @@ mod tests {
             subject: "test-admin".into(),
             is_api_key: true,
             realm_id: Some(realm_id),
+            is_master_realm: false,
             permissions: vec!["admin".into()],
             route_authorized: true,
             db_conn: None,

@@ -370,6 +370,7 @@ async fn authorize_inner(
     let used_par = original_par_params.is_some();
     let is_consent_return = params.contains_key("consent_token");
     let mut par_id_to_consume: Option<uuid::Uuid> = None;
+    let mut par_client_id: Option<uuid::Uuid> = None;
     if params.contains_key("request") && params.contains_key("request_uri") {
         return Err((
             "/oidc/error".to_string(),
@@ -396,6 +397,22 @@ async fn authorize_inner(
                 .await
             {
                 Ok(Some(par)) if !par.used && par.expires_at > jiff::Timestamp::now() => {
+                    // RFC 9126 §4: discard untrusted outer query parameters when resolving PAR
+                    // (keep only `client_id` for mismatch check and internal `consent_token` /
+                    // `login_hint` browser-session helpers).
+                    let outer_client_id = params.get("client_id").cloned();
+                    let outer_consent_token = params.get("consent_token").cloned();
+                    let outer_login_hint = params.get("login_hint").cloned();
+                    params.clear();
+                    if let Some(cid) = outer_client_id {
+                        params.insert("client_id".to_string(), cid);
+                    }
+                    if let Some(ct) = outer_consent_token {
+                        params.insert("consent_token".to_string(), ct);
+                    }
+                    if let Some(lh) = outer_login_hint {
+                        params.insert("login_hint".to_string(), lh);
+                    }
                     if let Some(stored) = par.request_params.as_object() {
                         let protected_params = stored
                             .iter()
@@ -408,6 +425,7 @@ async fn authorize_inner(
                     }
                     params.remove("request_uri");
                     par_id_to_consume = Some(par.id);
+                    par_client_id = Some(par.client_id);
                 }
                 Ok(Some(_)) => {
                     return Err((
@@ -534,6 +552,33 @@ async fn authorize_inner(
             };
 
             let rsa_pem = client_for_enc.request_object_encryption_key_pem.as_deref();
+
+            // Enforce that the JWE protected header `alg` strictly matches the client's
+            // configured `request_object_encryption_alg` (prevents algorithm confusion).
+            if let Some(expected_alg) = enc_alg {
+                use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+                let hdr_bytes = URL_SAFE_NO_PAD.decode(jwe_parts[0]).map_err(|_| {
+                    (
+                        redirect_uri.clone(),
+                        "invalid_request_object".to_string(),
+                        "Invalid JWE protected header".to_string(),
+                    )
+                })?;
+                let hdr: serde_json::Value = serde_json::from_slice(&hdr_bytes).map_err(|_| {
+                    (
+                        redirect_uri.clone(),
+                        "invalid_request_object".to_string(),
+                        "Invalid JWE protected header JSON".to_string(),
+                    )
+                })?;
+                if hdr.get("alg").and_then(|v| v.as_str()) != Some(expected_alg) {
+                    return Err((
+                        redirect_uri.clone(),
+                        "invalid_request_object".to_string(),
+                        "Request object JWE alg does not match client configuration".to_string(),
+                    ));
+                }
+            }
 
             // Decrypt the JWE
             let decrypted =
@@ -1021,12 +1066,12 @@ async fn authorize_inner(
     // prompt=login forces re-authentication — skip session cookie lookup.
     let force_login = prompt_values.contains(&"login");
 
-    // Try to resolve the user from the session cookie.
+    // Try to resolve the user from the session cookie (supports HKDF + key rotation ring).
     let cookie_session_id = if !force_login {
-        match state.decode_encryption_key() {
-            Ok(key) => session_cookie::extract_session_id_from_headers(headers, &key),
+        match state.decode_encryption_key_ring() {
+            Ok(ring) => session_cookie::extract_session_id_from_headers_with_ring(headers, &ring),
             Err(e) => {
-                tracing::warn!("Failed to decode encryption key: {e}");
+                tracing::warn!("Failed to decode encryption key ring: {e}");
                 None
             }
         }
@@ -1039,12 +1084,15 @@ async fn authorize_inner(
         if let Ok(sid) = uuid::Uuid::parse_str(session_id_str) {
             match SessionRepo.find_by_id(&mut conn, sid).await {
                 Ok(Some(session))
-                    if !session.revoked && session.expires_at > jiff::Timestamp::now() =>
+                    if !session.revoked
+                        && !session.family_revoked
+                        && session.expires_at > jiff::Timestamp::now()
+                        && session.realm_id == client.realm_id =>
                 {
-                    // Session is valid — look up the user if one is attached.
+                    // Session is valid and belongs to the target client's realm.
                     if let Some(user_id) = session.user_id {
                         match UserRepo.find_by_id(&mut conn, user_id).await {
-                            Ok(Some(u)) if u.enabled => Some(u),
+                            Ok(Some(u)) if u.enabled && u.realm_id == client.realm_id => Some(u),
                             Ok(Some(_)) => {
                                 tracing::warn!(
                                     "User {} is disabled, ignoring session cookie",
@@ -1471,12 +1519,39 @@ async fn authorize_inner(
     // Select the best matching locale for the user's claims.
     let resolved_locale = oidc_core::utils::resolve_locale(&user.locale, &claims_locales);
 
-    // Consume PAR request_uri only once authentication & consent have completed
-    // (RFC 9126 §2.2: request_uri may be revisited during login/consent).
+    // Consume PAR request_uri atomically only once authentication & consent have completed
+    // (RFC 9126 §2.2: single-use enforcement under concurrency + client binding check).
+    if let Some(expected_par_client_id) = par_client_id
+        && expected_par_client_id != client.id
+    {
+        return Err((
+            redirect_uri.clone(),
+            "invalid_request".to_string(),
+            "The request_uri was not issued to this client".to_string(),
+        ));
+    }
     if let Some(par_id) = par_id_to_consume {
-        let _ = oidc_repository::repositories::par_repo::ParRepo
+        match oidc_repository::repositories::par_repo::ParRepo
             .mark_used(&mut conn, par_id)
-            .await;
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err((
+                    redirect_uri.clone(),
+                    "invalid_request".to_string(),
+                    "The request_uri is expired or has already been used".to_string(),
+                ));
+            }
+            Err(e) => {
+                tracing::error!("DB error consuming PAR: {e}");
+                return Err((
+                    redirect_uri.clone(),
+                    "server_error".to_string(),
+                    "An internal error occurred".to_string(),
+                ));
+            }
+        }
     }
 
     // --- Generate authorization code ---
@@ -1645,6 +1720,7 @@ async fn authorize_inner(
                             .then(|| role_claims.resource_access.clone())
                             .flatten(),
                         mtls_x5t_s256: None,
+                        act: None,
                     }),
                 )
                 .await
@@ -1704,30 +1780,40 @@ async fn authorize_inner(
             }
 
             redirect_fragments.push(format!(
-                "access_token={}&token_type=Bearer&expires_in=900",
+                "access_token={}",
                 urlencoding::encode(&access_token)
             ));
+            redirect_fragments.push("token_type=Bearer".to_string());
+            redirect_fragments.push("expires_in=900".to_string());
         }
 
         if response_type.has_id_token() {
+            if nonce.as_deref().is_none_or(str::is_empty) {
+                return Err((
+                    redirect_uri.clone(),
+                    "invalid_request".to_string(),
+                    "nonce is required for implicit and hybrid id_token responses".to_string(),
+                ));
+            }
             let at_hash = if response_type.has_token() && !redirect_fragments.is_empty() {
                 redirect_fragments.iter().find_map(|frag| {
                     frag.strip_prefix("access_token=").map(|at| {
-                        oidc_core::utils::compute_at_hash(
-                            &urlencoding::decode(at).unwrap_or_default(),
-                        )
+                        token_svc.compute_token_hash(&urlencoding::decode(at).unwrap_or_default())
                     })
                 })
             } else {
                 None
             };
+            let c_hash = response_type
+                .has_code()
+                .then(|| token_svc.compute_token_hash(&code_value));
 
             let id_token_extra = oidc_core::traits::token_service::IdTokenExtraClaims {
                 custom_claims: mapped_claims.id_token,
                 additional_audiences: mapped_claims.id_audiences,
                 nonce: nonce.clone(),
                 at_hash,
-                c_hash: None,
+                c_hash,
                 auth_time: Some(jiff::Timestamp::now().as_second()),
                 sid: Some(implicit_sid.clone()),
                 email: Some(user.email.clone()),
@@ -1766,6 +1852,7 @@ async fn authorize_inner(
                 resource_access: role_claims.resource_access,
                 groups: None,
                 organization,
+                act: None,
             };
 
             let id_token = match token_svc
@@ -2079,9 +2166,11 @@ fn build_error_url(
     state: Option<&str>,
     _mode: ResponseMode,
 ) -> String {
+    let sep = if redirect_uri.contains('?') { '&' } else { '?' };
     let mut url = format!(
-        "{}?error={}&error_description={}",
+        "{}{}error={}&error_description={}",
         redirect_uri,
+        sep,
         urlencoding::encode(error),
         urlencoding::encode(description)
     );

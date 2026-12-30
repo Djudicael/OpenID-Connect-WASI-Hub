@@ -18,15 +18,30 @@ const SESSION_COOKIE_MAX_AGE: &str = "86400";
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Create a secure session cookie value.
+fn derive_cookie_mac_key(encryption_key: &[u8]) -> Vec<u8> {
+    if let Ok(key32) = <[u8; 32]>::try_from(encryption_key) {
+        oidc_core::utils::derive_subkey(&key32, oidc_core::utils::PURPOSE_SESSION_COOKIE).to_vec()
+    } else {
+        encryption_key.to_vec()
+    }
+}
+
+fn verify_hmac_with_raw_key(session_id: &str, provided_hmac: &str, key: &[u8]) -> bool {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts keys of any size");
+    mac.update(session_id.as_bytes());
+    let expected_hex = hex::encode(mac.finalize().into_bytes());
+    expected_hex.len() == provided_hmac.len()
+        && bool::from(expected_hex.as_bytes().ct_eq(provided_hmac.as_bytes()))
+}
+
+/// Create a secure session cookie value using a domain-separated HKDF-SHA256
+/// subkey (`PURPOSE_SESSION_COOKIE`) when a 32-byte master key is provided.
 ///
-/// The value format is: `{session_id}.{hmac_hex}` where the HMAC covers
-/// the session ID using the provided encryption key. This prevents an
-/// attacker from forging or tampering with the session ID.
+/// The value format is: `{session_id}.{hmac_hex}`.
 pub fn create_session_cookie_value(session_id: &str, encryption_key: &[u8]) -> String {
-    // HMAC-SHA256 accepts keys of any size, so this never fails.
+    let mac_key = derive_cookie_mac_key(encryption_key);
     let mut mac =
-        HmacSha256::new_from_slice(encryption_key).expect("HMAC-SHA256 accepts keys of any size");
+        HmacSha256::new_from_slice(&mac_key).expect("HMAC-SHA256 accepts keys of any size");
     mac.update(session_id.as_bytes());
     let result = mac.finalize();
     let hmac_hex = hex::encode(result.into_bytes());
@@ -35,34 +50,45 @@ pub fn create_session_cookie_value(session_id: &str, encryption_key: &[u8]) -> S
 
 /// Verify and extract the session ID from a cookie value.
 ///
-/// Returns `Some(session_id)` if the HMAC is valid, `None` otherwise.
+/// Verifies against the HKDF-derived `PURPOSE_SESSION_COOKIE` subkey first,
+/// with transparent fallback to legacy raw-key cookies for zero-downtime upgrade.
 /// Uses constant-time comparison to prevent timing attacks.
 pub fn verify_session_cookie_value(cookie_value: &str, encryption_key: &[u8]) -> Option<String> {
     let parts: Vec<&str> = cookie_value.splitn(2, '.').collect();
-    if parts.len() != 2 {
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
         return None;
     }
 
     let session_id = parts[0];
     let provided_hmac = parts[1];
 
-    // HMAC-SHA256 accepts keys of any size, so this never fails.
-    let mut mac =
-        HmacSha256::new_from_slice(encryption_key).expect("HMAC-SHA256 accepts keys of any size");
-    mac.update(session_id.as_bytes());
-    let expected = mac.finalize();
-    let expected_hex = hex::encode(expected.into_bytes());
-
-    // Constant-time comparison to prevent timing attacks
-    if expected_hex
-        .as_bytes()
-        .ct_eq(provided_hmac.as_bytes())
-        .into()
+    let derived = derive_cookie_mac_key(encryption_key);
+    if verify_hmac_with_raw_key(session_id, provided_hmac, &derived)
+        || verify_hmac_with_raw_key(session_id, provided_hmac, encryption_key)
     {
         Some(session_id.to_string())
     } else {
         None
     }
+}
+
+/// Verify a session cookie against a rotation key ring (primary + previous keys).
+pub fn extract_session_id_from_headers_with_ring(
+    headers: &HeaderMap,
+    key_ring: &[[u8; 32]],
+) -> Option<String> {
+    let cookie_header = headers.get(COOKIE)?.to_str().ok()?;
+    for cookie_pair in cookie_header.split(';') {
+        let cookie_pair = cookie_pair.trim();
+        if let Some(value) = cookie_pair.strip_prefix(&format!("{}=", SESSION_COOKIE_NAME)) {
+            for key in key_ring {
+                if let Some(session_id) = verify_session_cookie_value(value, key) {
+                    return Some(session_id);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Build the `Set-Cookie` header value for a session cookie.
@@ -243,5 +269,35 @@ mod tests {
         let v1 = create_session_cookie_value("session-a", &test_key());
         let v2 = create_session_cookie_value("session-b", &test_key());
         assert_ne!(v1, v2, "Different session IDs must produce different HMACs");
+    }
+
+    #[test]
+    fn test_key_ring_rotation_and_legacy_raw_key_fallback() {
+        let old_key = [0x11u8; 32];
+        let new_key = [0x22u8; 32];
+
+        // Cookie minted with old key (HKDF subkey) verifies under [new_key, old_key] ring.
+        let rotated_cookie = create_session_cookie_value("rotated-sid", &old_key);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            axum::http::HeaderValue::from_str(&format!("oidc_session={rotated_cookie}")).unwrap(),
+        );
+        assert_eq!(
+            extract_session_id_from_headers_with_ring(&headers, &[new_key, old_key]),
+            Some("rotated-sid".to_string())
+        );
+
+        // Legacy cookie signed directly with raw master key still verifies transparently.
+        let mut legacy_mac = HmacSha256::new_from_slice(&old_key).unwrap();
+        legacy_mac.update(b"legacy-sid");
+        let legacy_cookie = format!(
+            "legacy-sid.{}",
+            hex::encode(legacy_mac.finalize().into_bytes())
+        );
+        assert_eq!(
+            verify_session_cookie_value(&legacy_cookie, &old_key),
+            Some("legacy-sid".to_string())
+        );
     }
 }

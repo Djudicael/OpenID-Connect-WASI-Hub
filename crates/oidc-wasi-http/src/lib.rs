@@ -76,12 +76,21 @@ pub async fn read_body(response: Response<Body>) -> Result<axum::body::Bytes, ax
     read_body_with_timeout(response, DEFAULT_HTTP_TIMEOUT).await
 }
 
-/// Read an HTTP response body with a bounded allocation and explicit timeout.
+/// Read an HTTP response body with a bounded allocation (16 MiB) and explicit timeout.
 pub async fn read_body_with_timeout(
     response: Response<Body>,
     timeout: Duration,
 ) -> Result<axum::body::Bytes, axum::Error> {
-    let read_fut = async { axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024).await };
+    read_body_with_timeout_max_bytes(response, timeout, 16 * 1024 * 1024).await
+}
+
+/// Read an HTTP response body with a caller-specified maximum byte limit and explicit timeout.
+pub async fn read_body_with_timeout_max_bytes(
+    response: Response<Body>,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<axum::body::Bytes, axum::Error> {
+    let read_fut = async { axum::body::to_bytes(response.into_body(), max_bytes).await };
     let timeout_fut = async {
         wasip3::clocks::monotonic_clock::wait_for(duration_to_wasi_nanos(timeout)).await;
         Err(axum::Error::new(std::io::Error::new(

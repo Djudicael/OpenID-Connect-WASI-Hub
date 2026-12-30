@@ -63,6 +63,8 @@ static TEST_COUNTER: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 pub struct TestApp {
     /// Base URL of the running server (e.g. `http://127.0.0.1:39421`).
     base_url: String,
+    /// Issuer URL configured for the running server (e.g. `http://localhost:39421`).
+    issuer: String,
     /// HTTP client with redirect policy set to `none` (to inspect redirects).
     client: reqwest::Client,
     /// The master realm seeded during setup.
@@ -178,6 +180,7 @@ impl TestApp {
 
         Self {
             base_url,
+            issuer,
             client,
             master_realm_id,
             master_user_email,
@@ -185,6 +188,23 @@ impl TestApp {
             shutdown_tx: Some(shutdown_tx),
             server_handle: Some(server_handle),
         }
+    }
+
+    /// Build a [`JwtTokenService`] configured with the same issuer and signing keys
+    /// as this running test server (for crafting edge-case JWTs in integration tests).
+    pub fn token_service(&self) -> oidc_oidc::tokens::JwtTokenService {
+        let (rsa_pem, ed_pem) = test_signing_keys();
+        oidc_oidc::tokens::JwtTokenService::with_keys(
+            &self.issuer,
+            Some(rsa_pem.clone()),
+            Some(ed_pem.clone()),
+        )
+        .expect("test token service should initialize")
+    }
+
+    /// The configured OIDC issuer URL of the running test server.
+    pub fn issuer(&self) -> &str {
+        &self.issuer
     }
 
     /// The base URL of the running test server.

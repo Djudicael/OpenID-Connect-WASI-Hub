@@ -35,6 +35,7 @@ fn cors_layer_for(configured: &str) -> CorsLayer {
             .allow_headers([
                 axum::http::header::AUTHORIZATION,
                 axum::http::header::CONTENT_TYPE,
+                axum::http::header::HeaderName::from_static("dpop"),
                 axum::http::header::HeaderName::from_static("x-api-key"),
                 axum::http::header::HeaderName::from_static("x-csrf-token"),
             ])
@@ -51,6 +52,7 @@ fn cors_layer_for(configured: &str) -> CorsLayer {
             .allow_headers([
                 axum::http::header::AUTHORIZATION,
                 axum::http::header::CONTENT_TYPE,
+                axum::http::header::HeaderName::from_static("dpop"),
                 axum::http::header::HeaderName::from_static("x-api-key"),
                 axum::http::header::HeaderName::from_static("x-csrf-token"),
             ]);

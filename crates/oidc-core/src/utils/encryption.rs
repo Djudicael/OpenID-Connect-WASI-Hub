@@ -17,6 +17,7 @@ use aes_gcm::{Aes256Gcm, KeyInit as AeadKeyInit, Nonce};
 use base64::Engine;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::OidcError;
 
@@ -33,8 +34,10 @@ const V1_PREFIX: &str = "v1:";
 
 /// Parse a 64-hex-character (32-byte) encryption key.
 pub fn parse_encryption_key_hex(value: &str) -> Result<[u8; 32], OidcError> {
-    let bytes = hex::decode(value.trim())
-        .map_err(|e| OidcError::Internal(format!("Invalid encryption key hex: {e}")))?;
+    let bytes = Zeroizing::new(
+        hex::decode(value.trim())
+            .map_err(|e| OidcError::Internal(format!("Invalid encryption key hex: {e}")))?,
+    );
     if bytes.len() != 32 {
         return Err(OidcError::Internal(
             "Encryption key must be 32 bytes (64 hex chars)".to_string(),
@@ -80,11 +83,11 @@ pub fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
     let mut extract =
         HmacSha256::new_from_slice(effective_salt).expect("HMAC-SHA256 accepts keys of any length");
     extract.update(ikm);
-    let prk = extract.finalize().into_bytes();
+    let prk = Zeroizing::new(<[u8; 32]>::from(extract.finalize().into_bytes()));
 
     // T(1) = HMAC-Hash(PRK, info || 0x01) — 32 bytes for SHA-256.
     let mut expand =
-        HmacSha256::new_from_slice(&prk).expect("HMAC-SHA256 accepts keys of any length");
+        HmacSha256::new_from_slice(&*prk).expect("HMAC-SHA256 accepts keys of any length");
     expand.update(info);
     expand.update(&[0x01]);
     expand.finalize().into_bytes().into()
@@ -111,11 +114,11 @@ pub fn encrypt_with_purpose(
     purpose: &str,
     plaintext: &[u8],
 ) -> Result<String, OidcError> {
-    let subkey = derive_subkey(master_key, purpose);
+    let subkey = Zeroizing::new(derive_subkey(master_key, purpose));
     let kid = key_id(master_key);
     let aad = format!("v1:{kid}:{purpose}");
 
-    let cipher = Aes256Gcm::new_from_slice(&subkey)
+    let cipher = Aes256Gcm::new_from_slice(&*subkey)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
 
     let mut nonce_bytes = [0u8; 12];
@@ -178,8 +181,8 @@ pub fn decrypt_with_purpose(
             .chain(keys.iter().filter(|k| key_id(k) != kid));
 
         for master_key in ordered {
-            let subkey = derive_subkey(master_key, purpose);
-            let cipher = Aes256Gcm::new_from_slice(&subkey)
+            let subkey = Zeroizing::new(derive_subkey(master_key, purpose));
+            let cipher = Aes256Gcm::new_from_slice(&*subkey)
                 .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
             if let Ok(plaintext) = cipher.decrypt(
                 &nonce,

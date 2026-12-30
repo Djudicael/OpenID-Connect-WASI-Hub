@@ -66,13 +66,17 @@ async fn check_database(state: &AppState) -> bool {
 
 async fn check_database_unbounded(state: &AppState) -> bool {
     match wasi_pg_client::Connection::connect(&state.db_config).await {
-        Ok(mut conn) => match conn.query("SELECT 1").await {
-            Ok(_) => true,
-            Err(e) => {
-                tracing::warn!("Database query failed: {}", e);
-                false
-            }
-        },
+        Ok(mut conn) => {
+            let ok = match conn.query("SELECT 1").await {
+                Ok(_) => true,
+                Err(e) => {
+                    tracing::warn!("Database query failed: {}", e);
+                    false
+                }
+            };
+            let _ = conn.close().await;
+            ok
+        }
         Err(e) => {
             tracing::warn!("Database connection failed: {}", e);
             false

@@ -207,11 +207,20 @@ impl WorkflowRepo {
                 report.enqueued += 1;
             }
         }
-        let ran = self.run_due(conn, Some(realm_id), 200, false).await?;
-        report.completed += ran.completed;
-        report.waiting += ran.waiting;
-        report.failed += ran.failed;
-        report.cancelled += ran.cancelled;
+        if report.enqueued > 0 {
+            let ran = self
+                .run_due(
+                    conn,
+                    Some(realm_id),
+                    (report.enqueued as i64).min(20),
+                    false,
+                )
+                .await?;
+            report.completed += ran.completed;
+            report.waiting += ran.waiting;
+            report.failed += ran.failed;
+            report.cancelled += ran.cancelled;
+        }
         Ok(report)
     }
 
@@ -227,7 +236,34 @@ impl WorkflowRepo {
             self.enqueue_schedules(conn, realm_id, &mut report).await?;
         }
         let limit = limit.clamp(1, 1000);
-        let rows=if let Some(realm)=realm_id { conn.query_params("SELECT id FROM workflow_executions WHERE realm_id=$1 AND status IN ('queued','waiting') AND next_run_at<=NOW() ORDER BY next_run_at LIMIT $2",&[&realm,&limit]).await } else { conn.query_params("SELECT id FROM workflow_executions WHERE status IN ('queued','waiting') AND next_run_at<=NOW() ORDER BY next_run_at LIMIT $1",&[&limit]).await }.map_err(mapper::pg_err)?;
+        // Atomically claim due executions with `FOR UPDATE SKIP LOCKED` so concurrent
+        // workers/requests never claim or execute the same workflow step twice.
+        let rows = if let Some(realm) = realm_id {
+            conn.query_params(
+                "UPDATE workflow_executions \
+                 SET status='running', started_at=COALESCE(started_at, NOW()), updated_at=NOW() \
+                 WHERE id IN ( \
+                     SELECT id FROM workflow_executions \
+                     WHERE realm_id=$1 AND status IN ('queued','waiting') AND next_run_at<=NOW() \
+                     ORDER BY next_run_at LIMIT $2 FOR UPDATE SKIP LOCKED \
+                 ) RETURNING id",
+                &[&realm, &limit],
+            )
+            .await
+        } else {
+            conn.query_params(
+                "UPDATE workflow_executions \
+                 SET status='running', started_at=COALESCE(started_at, NOW()), updated_at=NOW() \
+                 WHERE id IN ( \
+                     SELECT id FROM workflow_executions \
+                     WHERE status IN ('queued','waiting') AND next_run_at<=NOW() \
+                     ORDER BY next_run_at LIMIT $1 FOR UPDATE SKIP LOCKED \
+                 ) RETURNING id",
+                &[&limit],
+            )
+            .await
+        }
+        .map_err(mapper::pg_err)?;
         let ids = rows
             .iter()
             .map(|r| mapper::uuid(r, 0))

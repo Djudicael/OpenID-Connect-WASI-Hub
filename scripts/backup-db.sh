@@ -54,6 +54,9 @@ if ! command -v pg_dump &>/dev/null; then
     exit 1
 fi
 
+# Restrict file permissions (owner-only 0600/0700) so database dumps are never world-readable.
+umask 077
+
 # Create output directory
 mkdir -p "$OUTPUT_DIR"
 
@@ -66,25 +69,26 @@ echo "Timestamp: ${TIMESTAMP}"
 echo "Output:    ${BACKUP_FILE}"
 echo ""
 
-# Create backup using custom format (compressed, selective restore)
+# Pass the connection string via PGDATABASE env var instead of CLI arguments so
+# credentials are never exposed in /proc/<pid>/cmdline or `ps`.
 echo "Creating backup..."
-if pg_dump --format=custom --no-owner --no-privileges "$DB_URL" > "$BACKUP_FILE" 2>/dev/null; then
+if PGDATABASE="$DB_URL" pg_dump --format=custom --no-owner --no-privileges --file="$BACKUP_FILE"; then
     SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
     echo "Backup created: ${BACKUP_FILE} (${SIZE})"
 else
-    echo "ERROR: pg_dump failed"
+    echo "ERROR: pg_dump failed" >&2
     rm -f "$BACKUP_FILE"
     exit 1
 fi
 
-# Verify backup integrity
+# Verify backup integrity (fail closed on verification error)
 if [[ "$VERIFY" == "true" ]]; then
     echo "Verifying backup integrity..."
-    if pg_restore --list "$BACKUP_FILE" &>/dev/null; then
+    if pg_restore --list "$BACKUP_FILE" >/dev/null; then
         echo "Backup verified: integrity OK"
     else
-        echo "WARNING: Backup verification failed. The file may be corrupted."
-        echo "Keeping the file for manual inspection."
+        echo "ERROR: Backup verification failed. The dump may be corrupted." >&2
+        exit 1
     fi
 fi
 

@@ -52,30 +52,28 @@ impl RefreshTokenFlow {
     ) -> Result<Value, OidcError> {
         let refresh_hash = sha2_256_hex(refresh_token);
 
-        // --- Phase 1: Check for replay / theft detection ---
-        // This runs in its own transaction so that revocation changes are
-        // committed even though we return an error.
-        {
-            conn.begin().await.map_err(pg_err)?;
+        // Single atomic transaction: locks the session row (`FOR UPDATE`) once,
+        // eliminating the double-transaction concurrency window while guaranteeing
+        // revocation commits on expiry or token-theft reuse detection.
+        enum RefreshOutcome {
+            InvalidOrRevoked,
+            Issued(Value),
+        }
 
+        let outcome: RefreshOutcome = with_transaction!(conn, pg_err, {
             let session = match SessionRepo
                 .find_by_refresh_token_hash(conn, &refresh_hash)
                 .await?
             {
                 Some(s) => s,
-                None => {
-                    let _ = conn.rollback().await;
-                    return Err(OidcError::InvalidRequest);
-                }
+                None => return Err(OidcError::InvalidRequest),
             };
 
             if session.client_id != authenticated_client_id {
-                let _ = conn.rollback().await;
                 return Err(OidcError::InvalidClient);
             }
 
             if session.revoked || session.family_revoked {
-                let _ = conn.rollback().await;
                 return Err(OidcError::InvalidRequest);
             }
 
@@ -92,8 +90,7 @@ impl RefreshTokenFlow {
                 } else {
                     SessionRepo.revoke(conn, session.id).await?;
                 }
-                conn.commit().await.map_err(pg_err)?;
-                return Err(OidcError::InvalidRequest);
+                return Ok(RefreshOutcome::InvalidOrRevoked);
             }
 
             // --- Token theft detection ---
@@ -104,44 +101,7 @@ impl RefreshTokenFlow {
                 if let Some(family_id) = session.token_family_id {
                     SessionRepo.revoke_family(conn, family_id).await?;
                 }
-                conn.commit().await.map_err(pg_err)?;
-                return Err(OidcError::InvalidRequest);
-            }
-
-            // No theft — rollback to release the FOR UPDATE lock.
-            let _ = conn.rollback().await;
-        }
-
-        // --- Phase 2: Normal rotation ---
-        with_transaction!(conn, pg_err, {
-            // Re-fetch the session (we verified above it's not revoked/rotated).
-            let session = match SessionRepo
-                .find_by_refresh_token_hash(conn, &refresh_hash)
-                .await?
-            {
-                Some(s)
-                    if s.client_id == authenticated_client_id
-                        && !s.revoked
-                        && !s.family_revoked
-                        && s.rotated_at.is_none() =>
-                {
-                    s
-                }
-                Some(s) if s.client_id != authenticated_client_id => {
-                    return Err(OidcError::InvalidClient);
-                }
-                Some(_) => return Err(OidcError::InvalidRequest),
-                None => return Err(OidcError::InvalidRequest),
-            };
-            let now = jiff::Timestamp::now();
-            if session
-                .refresh_expires_at
-                .is_none_or(|expiry| expiry <= now)
-                || session
-                    .offline_max_expires_at
-                    .is_some_and(|expiry| expiry <= now)
-            {
-                return Err(OidcError::InvalidRequest);
+                return Ok(RefreshOutcome::InvalidOrRevoked);
             }
 
             // --- Fetch user for ID token claims ---
@@ -172,17 +132,14 @@ impl RefreshTokenFlow {
                 Some(_) => return Err(OidcError::InvalidClient),
                 None => return Err(OidcError::InvalidClient),
             };
-            let offline_policy = if session.offline_session {
-                let realm = RealmRepo
-                    .find_by_id(conn, session.realm_id)
-                    .await?
-                    .ok_or_else(|| OidcError::NotFound("realm".into()))?;
-                Some(oidc_core::models::OfflineSessionPolicy::from_realm_config(
-                    &realm.config,
-                ))
-            } else {
-                None
-            };
+            let realm = RealmRepo
+                .find_by_id(conn, session.realm_id)
+                .await?
+                .filter(|r| r.enabled)
+                .ok_or_else(|| OidcError::AuthorizationDenied("Realm is disabled".into()))?;
+            let offline_policy = session
+                .offline_session
+                .then(|| oidc_core::models::OfflineSessionPolicy::from_realm_config(&realm.config));
 
             let subject = if client.subject_type == "pairwise" {
                 let sector = oidc_core::utils::extract_sector_identifier(
@@ -226,8 +183,8 @@ impl RefreshTokenFlow {
                     &audience,
                     &scopes,
                     dpop_jkt,
-                    None,
-                    None,
+                    session.authorization_details.as_ref(),
+                    (!session.resource.is_empty()).then_some(session.resource.as_slice()),
                     Some(AccessTokenExtraClaims {
                         custom_claims: mapped_claims.access_token.clone(),
                         additional_audiences: mapped_claims.access_audiences.clone(),
@@ -239,6 +196,7 @@ impl RefreshTokenFlow {
                             .then(|| role_claims.resource_access.clone())
                             .flatten(),
                         mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
+                        act: None,
                     }),
                 )
                 .await?;
@@ -327,7 +285,7 @@ impl RefreshTokenFlow {
 
             let token_type = if dpop_jkt.is_some() { "DPoP" } else { "Bearer" };
 
-            Ok(json!({
+            Ok(RefreshOutcome::Issued(json!({
                 "access_token": access_token,
                 "token_type": token_type,
                 "expires_in": 900,
@@ -335,7 +293,12 @@ impl RefreshTokenFlow {
                 "refresh_expires_in": refresh_expires_at.map(|expiry| (expiry - now).as_secs()),
                 "id_token": id_token,
                 "scope": scopes.join(" "),
-            }))
-        })
+            })))
+        })?;
+
+        match outcome {
+            RefreshOutcome::InvalidOrRevoked => Err(OidcError::InvalidRequest),
+            RefreshOutcome::Issued(response) => Ok(response),
+        }
     }
 }

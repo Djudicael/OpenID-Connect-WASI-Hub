@@ -104,30 +104,45 @@ else
 fi
 echo ""
 
-# Step 3: Run migrations
+# Step 3: Run migrations (fail closed — never deploy new code against a failed migration)
 if [[ "$SKIP_MIGRATE" == "false" ]]; then
     echo "[3/5] Running database migrations..."
     cd "$PROJECT_ROOT"
     if [[ -n "${OIDC_DATABASE_URL:-}" ]]; then
-        if cargo run -p oidc-migrate -- migrate 2>&1; then
+        if cargo run --locked -p oidc-migrate -- migrate 2>&1; then
             echo "Migrations complete"
         else
-            echo "WARNING: Migrations failed. Continuing deployment."
-            echo "You may need to run migrations manually."
+            echo "ERROR: Database migrations failed. Aborting deployment to prevent schema/code mismatch." >&2
+            exit 1
         fi
     else
-        echo "WARNING: OIDC_DATABASE_URL not set. Skipping migrations."
+        echo "ERROR: OIDC_DATABASE_URL is not set. Pass --skip-migrate explicitly if migrations are managed externally." >&2
+        exit 1
     fi
 else
     echo "[3/5] Skipping migrations (--skip-migrate)"
 fi
 echo ""
 
-# Step 4: Deploy new WASM
-echo "[4/5] Deploying new WASM artifact..."
+# Step 4: Deploy new WASM atomically (and optional checksum verification + admin WASM)
+echo "[4/5] Deploying new WASM artifact(s)..."
 mkdir -p "$WASM_DIR"
-cp "$WASM_PATH" "$ACTIVE_WASM"
-echo "Deployed: ${ACTIVE_WASM} (${NEW_SIZE})"
+if [[ -f "$(dirname "$WASM_PATH")/SHA256SUMS.txt" ]]; then
+    echo "Verifying SHA256SUMS.txt..."
+    (cd "$(dirname "$WASM_PATH")" && sha256sum --check --ignore-missing SHA256SUMS.txt)
+fi
+TMP_WASM="${ACTIVE_WASM}.tmp.$$"
+cp "$WASM_PATH" "$TMP_WASM"
+mv -f "$TMP_WASM" "$ACTIVE_WASM"
+echo "Deployed atomically: ${ACTIVE_WASM} (${NEW_SIZE})"
+
+ADMIN_WASM_SRC="$(dirname "$WASM_PATH")/oidc_admin_wasi.wasm"
+if [[ -f "$ADMIN_WASM_SRC" ]]; then
+    TMP_ADMIN="${WASM_DIR}/oidc_admin_wasi.wasm.tmp.$$"
+    cp "$ADMIN_WASM_SRC" "$TMP_ADMIN"
+    mv -f "$TMP_ADMIN" "${WASM_DIR}/oidc_admin_wasi.wasm"
+    echo "Deployed atomically: ${WASM_DIR}/oidc_admin_wasi.wasm"
+fi
 echo ""
 
 # Step 5: Health check

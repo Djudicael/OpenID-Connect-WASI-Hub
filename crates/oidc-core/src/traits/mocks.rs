@@ -839,6 +839,7 @@ impl TokenService for MockTokenService {
             iat: jiff::Timestamp::now().as_second(),
             scope: scopes.join(" "),
             cnf,
+            act: extra.act,
             authorization_details: authorization_details.cloned(),
             organization: extra.organization,
             realm_access: extra.realm_access,

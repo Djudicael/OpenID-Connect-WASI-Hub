@@ -19,6 +19,7 @@ use rsa::pkcs8::DecodePrivateKey;
 use rsa::pkcs8::DecodePublicKey;
 use serde_json::json;
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 use crate::OidcError;
 
@@ -45,12 +46,18 @@ pub fn encrypt_jwe_dir(payload: &str, symmetric_key: &[u8]) -> Result<String, Oi
     let iv: [u8; 12] = rand::random();
     let iv_b64 = URL_SAFE_NO_PAD.encode(iv);
 
-    // Encrypt
+    // Encrypt with RFC 7516 §5.1 AAD = ASCII(base64url(protected_header))
     let cipher = Aes256Gcm::new_from_slice(symmetric_key)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
     let nonce = Nonce::from(iv);
     let ciphertext = cipher
-        .encrypt(&nonce, payload.as_bytes())
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: payload.as_bytes(),
+                aad: header_b64.as_bytes(),
+            },
+        )
         .map_err(|e| OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
 
     // ciphertext from aes-gcm includes the tag appended (last 16 bytes)
@@ -136,12 +143,18 @@ pub fn decrypt_jwe_dir(jwe: &str, symmetric_key: &[u8]) -> Result<String, OidcEr
     ciphertext_with_tag.extend_from_slice(&ct_bytes);
     ciphertext_with_tag.extend_from_slice(&tag_bytes);
 
-    // Decrypt
+    // Decrypt authenticating RFC 7516 §5.1 AAD = ASCII(base64url(protected_header))
     let cipher = Aes256Gcm::new_from_slice(symmetric_key)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
     let nonce = Nonce::from(iv_array);
     let plaintext = cipher
-        .decrypt(&nonce, ciphertext_with_tag.as_ref())
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: ciphertext_with_tag.as_ref(),
+                aad: parts[0].as_bytes(),
+            },
+        )
         .map_err(|e| OidcError::Internal(format!("AES-GCM decrypt error: {e}")))?;
 
     String::from_utf8(plaintext)
@@ -164,14 +177,14 @@ pub fn encrypt_jwe_rsa_oaep_256(
         .encode(serde_json::to_vec(&header).map_err(|e| OidcError::Internal(e.to_string()))?);
 
     // Generate random CEK (content encryption key) — 32 bytes for A256GCM
-    let cek: [u8; 32] = rand::random();
+    let cek = Zeroizing::new(rand::random::<[u8; 32]>());
 
     // Encrypt CEK with RSA-OAEP-256
     let public_key = PublicKey::from_public_key_pem(rsa_public_key_pem)
         .map_err(|e| OidcError::InvalidInput(format!("Invalid RSA public key PEM: {e}")))?;
     let mut rng = rand::rng();
     let encrypted_cek = public_key
-        .encrypt(&mut rng, Oaep::<Sha256>::new(), &cek)
+        .encrypt(&mut rng, Oaep::<Sha256>::new(), &*cek)
         .map_err(|e| OidcError::Internal(format!("RSA encryption error: {e}")))?;
     let encrypted_key_b64 = URL_SAFE_NO_PAD.encode(&encrypted_cek);
 
@@ -179,12 +192,18 @@ pub fn encrypt_jwe_rsa_oaep_256(
     let iv: [u8; 12] = rand::random();
     let iv_b64 = URL_SAFE_NO_PAD.encode(iv);
 
-    // Encrypt payload with AES-256-GCM using CEK
-    let cipher = Aes256Gcm::new_from_slice(&cek)
+    // Encrypt payload with AES-256-GCM using CEK and RFC 7516 §5.1 AAD
+    let cipher = Aes256Gcm::new_from_slice(&*cek)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
     let nonce = Nonce::from(iv);
     let ciphertext = cipher
-        .encrypt(&nonce, payload.as_bytes())
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: payload.as_bytes(),
+                aad: header_b64.as_bytes(),
+            },
+        )
         .map_err(|e| OidcError::Internal(format!("AES-GCM encrypt error: {e}")))?;
 
     let (ct, tag) = ciphertext.split_at(ciphertext.len() - 16);
@@ -236,9 +255,11 @@ pub fn decrypt_jwe_rsa_oaep_256(jwe: &str, rsa_private_key_pem: &str) -> Result<
     // Decrypt CEK using RSA-OAEP-256
     let private_key = PrivateKey::from_pkcs8_pem(rsa_private_key_pem)
         .map_err(|e| OidcError::InvalidInput(format!("Invalid RSA private key PEM: {e}")))?;
-    let cek = private_key
-        .decrypt(Oaep::<Sha256>::new(), &encrypted_cek)
-        .map_err(|e| OidcError::Internal(format!("RSA-OAEP-256 decryption error: {e}")))?;
+    let cek = Zeroizing::new(
+        private_key
+            .decrypt(Oaep::<Sha256>::new(), &encrypted_cek)
+            .map_err(|e| OidcError::Internal(format!("RSA-OAEP-256 decryption error: {e}")))?,
+    );
 
     // Decode IV (nonce)
     let iv_bytes = URL_SAFE_NO_PAD
@@ -269,12 +290,18 @@ pub fn decrypt_jwe_rsa_oaep_256(jwe: &str, rsa_private_key_pem: &str) -> Result<
     ciphertext_with_tag.extend_from_slice(&ct_bytes);
     ciphertext_with_tag.extend_from_slice(&tag_bytes);
 
-    // Decrypt with AES-256-GCM using the CEK
-    let cipher = Aes256Gcm::new_from_slice(&cek)
+    // Decrypt with AES-256-GCM using the CEK and RFC 7516 §5.1 AAD
+    let cipher = Aes256Gcm::new_from_slice(&cek[..])
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
     let nonce = Nonce::from(iv_array);
     let plaintext = cipher
-        .decrypt(&nonce, ciphertext_with_tag.as_ref())
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: ciphertext_with_tag.as_ref(),
+                aad: parts[0].as_bytes(),
+            },
+        )
         .map_err(|e| OidcError::Internal(format!("AES-GCM decrypt error: {e}")))?;
 
     String::from_utf8(plaintext)
@@ -286,10 +313,10 @@ pub fn generate_ml_kem_768_keypair_pem() -> Result<(String, String), OidcError> 
     use ml_kem::{DecapsulationKey, MlKem768, Seed};
     use pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
 
-    let mut seed_bytes = [0u8; 64];
-    getrandom::fill(&mut seed_bytes)
+    let mut seed_bytes = Zeroizing::new([0u8; 64]);
+    getrandom::fill(&mut *seed_bytes)
         .map_err(|e| OidcError::Internal(format!("getrandom failed: {e}")))?;
-    let dk = DecapsulationKey::<MlKem768>::from_seed(Seed::from(seed_bytes));
+    let dk = DecapsulationKey::<MlKem768>::from_seed(Seed::from(*seed_bytes));
     let ek = dk.encapsulation_key();
 
     let priv_pem = dk
@@ -327,23 +354,23 @@ pub fn encrypt_jwe_ml_kem_768(
     let header_b64 = URL_SAFE_NO_PAD
         .encode(serde_json::to_vec(&header).map_err(|e| OidcError::Internal(e.to_string()))?);
 
-    let mut m_bytes = [0u8; 32];
-    getrandom::fill(&mut m_bytes)
+    let mut m_bytes = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *m_bytes)
         .map_err(|e| OidcError::Internal(format!("getrandom failed: {e}")))?;
-    let (kem_ct, shared_secret) = ek.encapsulate_deterministic(&B32::from(m_bytes));
+    let (kem_ct, shared_secret) = ek.encapsulate_deterministic(&B32::from(*m_bytes));
     let enc_key_b64 = URL_SAFE_NO_PAD.encode(kem_ct.as_slice());
 
-    let cek = crate::utils::hkdf_sha256_32(
+    let cek = Zeroizing::new(crate::utils::hkdf_sha256_32(
         b"oidc-hub:jwe:ML-KEM-768:A256GCM",
         shared_secret.as_slice(),
         header_b64.as_bytes(),
-    );
+    ));
 
     let mut iv = [0u8; 12];
     getrandom::fill(&mut iv).map_err(|e| OidcError::Internal(format!("getrandom failed: {e}")))?;
     let iv_b64 = URL_SAFE_NO_PAD.encode(iv);
 
-    let cipher = Aes256Gcm::new_from_slice(&cek)
+    let cipher = Aes256Gcm::new_from_slice(&*cek)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
     let nonce = Nonce::from(iv);
     let ciphertext = cipher
@@ -412,11 +439,11 @@ pub fn decrypt_jwe_ml_kem_768(
     let dk = DecapsulationKey::<MlKem768>::from_pkcs8_pem(ml_kem_private_key_pem)
         .map_err(|e| OidcError::InvalidInput(format!("Invalid ML-KEM-768 private key PEM: {e}")))?;
     let shared_secret = dk.decapsulate(&kem_ct);
-    let cek = crate::utils::hkdf_sha256_32(
+    let cek = Zeroizing::new(crate::utils::hkdf_sha256_32(
         b"oidc-hub:jwe:ML-KEM-768:A256GCM",
         shared_secret.as_slice(),
         parts[0].as_bytes(),
-    );
+    ));
 
     let iv_bytes = URL_SAFE_NO_PAD
         .decode(parts[2])
@@ -442,7 +469,7 @@ pub fn decrypt_jwe_ml_kem_768(
     ciphertext_with_tag.extend_from_slice(&ct_bytes);
     ciphertext_with_tag.extend_from_slice(&tag_bytes);
 
-    let cipher = Aes256Gcm::new_from_slice(&cek)
+    let cipher = Aes256Gcm::new_from_slice(&*cek)
         .map_err(|e| OidcError::Internal(format!("AES key error: {e}")))?;
     let nonce = Nonce::from(iv_array);
     let plaintext = cipher
@@ -932,5 +959,36 @@ mod tests {
             parts[1], parts[2], parts[3], parts[4]
         );
         assert!(decrypt_jwe_ml_kem_768(&tampered, &priv_pem).is_err());
+    }
+
+    #[test]
+    fn test_jwe_dir_and_rsa_reject_tampered_protected_header_aad() {
+        let key: [u8; 32] = rand::random();
+        let dir_jwe = encrypt_jwe_dir("aad-protected-dir", &key).unwrap();
+        let dir_parts: Vec<&str> = dir_jwe.split('.').collect();
+        let tampered_dir_hdr =
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"dir","enc":"A256GCM","typ":"OTHER"}"#);
+        let tampered_dir = format!(
+            "{tampered_dir_hdr}.{}.{}.{}.{}",
+            dir_parts[1], dir_parts[2], dir_parts[3], dir_parts[4]
+        );
+        assert!(
+            decrypt_jwe_dir(&tampered_dir, &key).is_err(),
+            "dir JWE must authenticate protected header via RFC 7516 AAD"
+        );
+
+        let (_priv_key, private_pem, public_pem) = generate_rsa_keypair();
+        let rsa_jwe = encrypt_jwe_rsa_oaep_256("aad-protected-rsa", &public_pem).unwrap();
+        let rsa_parts: Vec<&str> = rsa_jwe.split('.').collect();
+        let tampered_rsa_hdr =
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"RSA-OAEP-256","enc":"A256GCM","typ":"OTHER"}"#);
+        let tampered_rsa = format!(
+            "{tampered_rsa_hdr}.{}.{}.{}.{}",
+            rsa_parts[1], rsa_parts[2], rsa_parts[3], rsa_parts[4]
+        );
+        assert!(
+            decrypt_jwe_rsa_oaep_256(&tampered_rsa, &private_pem).is_err(),
+            "RSA-OAEP-256 JWE must authenticate protected header via RFC 7516 AAD"
+        );
     }
 }

@@ -399,12 +399,15 @@ fn native_http_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .connect_timeout(std::time::Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 
 async fn send_ping(uri: &str, token: &str, auth_req_id: &str) -> Result<(), String> {
+    crate::tokens::client_jwks::validate_jwks_uri(uri)
+        .map_err(|e| format!("Forbidden CIBA notification endpoint: {e}"))?;
     let body =
         serde_json::to_vec(&json!({"auth_req_id": auth_req_id})).map_err(|e| e.to_string())?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -431,9 +434,10 @@ async fn send_ping(uri: &str, token: &str, auth_req_id: &str) -> Result<(), Stri
             .header("Content-Type", "application/json")
             .body(oidc_wasi_http::Body::from(body))
             .map_err(|e| e.to_string())?;
-        let response = oidc_wasi_http::send(request)
-            .await
-            .map_err(|e| e.to_string())?;
+        let response =
+            oidc_wasi_http::send_with_timeout(request, std::time::Duration::from_secs(10))
+                .await
+                .map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             return Err(format!(
                 "notification endpoint returned {}",

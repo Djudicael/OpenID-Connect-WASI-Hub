@@ -159,6 +159,8 @@ pub async fn send_backchannel_logout(uri: &str, logout_token: &str) -> Backchann
 /// Send a logout token via HTTP POST to the RP's backchannel_logout_uri
 /// with a strict [`BACKCHANNEL_LOGOUT_TIMEOUT`] deadline.
 async fn send_logout_token_http(uri: &str, logout_token: &str) -> Result<u16, String> {
+    crate::tokens::client_jwks::validate_jwks_uri(uri)
+        .map_err(|e| format!("Forbidden backchannel_logout_uri: {e}"))?;
     let body = format!("logout_token={}", urlencoding::encode(logout_token));
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -168,6 +170,7 @@ async fn send_logout_token_http(uri: &str, logout_token: &str) -> Result<u16, St
             reqwest::Client::builder()
                 .timeout(BACKCHANNEL_LOGOUT_TIMEOUT)
                 .connect_timeout(Duration::from_secs(3))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         });

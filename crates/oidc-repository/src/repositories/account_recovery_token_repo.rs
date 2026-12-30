@@ -84,9 +84,10 @@ impl AccountRecoveryTokenRepo {
         result.into_rows().iter().map(Self::map_row).collect()
     }
 
-    /// Delete expired (and unused) recovery tokens. Returns the number of deleted rows.
+    /// Delete expired (or already-used past expiry) recovery tokens in a bounded batch.
     pub async fn cleanup_expired(&self, conn: &mut Connection) -> Result<u64, OidcError> {
-        let sql = "DELETE FROM account_recovery_tokens WHERE expires_at <= NOW() AND NOT used";
+        let sql = "DELETE FROM account_recovery_tokens \
+                   WHERE id IN (SELECT id FROM account_recovery_tokens WHERE expires_at <= NOW() LIMIT 5000)";
         let affected = conn
             .execute_params(sql, &[])
             .await

@@ -101,12 +101,14 @@ if [[ ! -f "$FRONTEND_DIST_DIR/index.html" ]]; then
 fi
 
 echo "[3/4] Staging package contents..."
-mkdir -p "$PACKAGE_DIR/wasm" "$PACKAGE_DIR/front/admin" "$PACKAGE_DIR/scripts"
+mkdir -p "$PACKAGE_DIR/wasm" "$PACKAGE_DIR/front/admin" "$PACKAGE_DIR/scripts" "$PACKAGE_DIR/migrations"
 cp "$FRONTEND_WASM_PATH" "$PACKAGE_DIR/wasm/"
 cp "$BACKEND_WASM_PATH" "$PACKAGE_DIR/wasm/"
 cp -R "$FRONTEND_DIST_DIR" "$PACKAGE_DIR/front/admin/dist"
+cp -R "$PROJECT_ROOT/migrations/postgresql" "$PACKAGE_DIR/migrations/postgresql"
 cp "$PROJECT_ROOT/scripts/deploy.sh" "$PACKAGE_DIR/scripts/"
 cp "$PROJECT_ROOT/scripts/rollback.sh" "$PACKAGE_DIR/scripts/"
+cp "$PROJECT_ROOT/scripts/backup-db.sh" "$PACKAGE_DIR/scripts/"
 cp "$PROJECT_ROOT/scripts/README.md" "$PACKAGE_DIR/scripts/"
 cp "$PROJECT_ROOT/README.md" "$PACKAGE_DIR/"
 

@@ -250,10 +250,10 @@ pub fn from_oidc_error(e: &oidc_core::OidcError) -> OidcErrorResponse {
         OidcError::SlowDown => OidcErrorResponse::slow_down(),
         OidcError::ExpiredToken => OidcErrorResponse::expired_token(),
         OidcError::InvalidSubjectToken(msg) => {
-            OidcErrorResponse::invalid_request(format!("Invalid subject token: {msg}"))
+            OidcErrorResponse::invalid_grant(format!("Invalid subject token: {msg}"))
         }
         OidcError::InvalidActorToken(msg) => {
-            OidcErrorResponse::invalid_request(format!("Invalid actor token: {msg}"))
+            OidcErrorResponse::invalid_grant(format!("Invalid actor token: {msg}"))
         }
         OidcError::LoginRequired(msg) => {
             OidcErrorResponse::invalid_request(format!("Login required: {msg}"))
@@ -427,6 +427,21 @@ mod tests {
         let err = from_oidc_error(&oidc_core::OidcError::InvalidTokenSignature);
         assert_eq!(err.error, "invalid_grant");
         assert_eq!(err.http_status(), 400);
+    }
+
+    #[test]
+    fn test_from_oidc_error_invalid_subject_and_actor_token_map_to_invalid_grant() {
+        let subj = from_oidc_error(&oidc_core::OidcError::InvalidSubjectToken(
+            "org mismatch".into(),
+        ));
+        assert_eq!(subj.error, "invalid_grant");
+        assert_eq!(subj.http_status(), 400);
+
+        let actor = from_oidc_error(&oidc_core::OidcError::InvalidActorToken(
+            "expired actor".into(),
+        ));
+        assert_eq!(actor.error, "invalid_grant");
+        assert_eq!(actor.http_status(), 400);
     }
 
     #[test]

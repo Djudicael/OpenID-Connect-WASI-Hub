@@ -87,6 +87,9 @@ pub struct AccessTokenClaims {
     pub iss: String,
     pub exp: i64,
     pub iat: i64,
+    /// Optional not-before timestamp (RFC 7519 §4.1.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nbf: Option<i64>,
     /// Unique token identifier. This prevents two otherwise identical grants
     /// issued in the same second from producing the same bearer token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +103,9 @@ pub struct AccessTokenClaims {
     /// Contains `{"jkt": "<thumbprint>"}` when the token is sender-constrained.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cnf: Option<serde_json::Value>,
+    /// RFC 8693 §4.1: Actor claim representing delegation chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<serde_json::Value>,
     /// RFC 9396 RAR authorization details granted to this token.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authorization_details: Option<serde_json::Value>,
@@ -122,6 +128,9 @@ pub struct IdTokenClaims {
     pub iss: String,
     pub exp: i64,
     pub iat: i64,
+    /// Optional not-before timestamp (RFC 7519 §4.1.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nbf: Option<i64>,
     pub auth_time: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
@@ -189,6 +198,9 @@ pub struct IdTokenClaims {
     /// Organizations selected by the granted organization scope.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization: Option<serde_json::Value>,
+    /// RFC 8693 §4.1: Actor claim representing delegation chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub realm_access: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -680,11 +692,15 @@ impl JwtTokenService {
         self.clock.now_secs()
     }
 
-    /// Encode a JWT manually: base64url(header) + "." + base64url(payload) + "." + base64url(signature)
-    pub fn encode_jwt<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
+    /// Encode a JWT manually with an explicit `typ` header (e.g. `"at+jwt"`, `"JWT"`, `"logout+jwt"`).
+    fn encode_jwt_with_typ<Claims: Serialize>(
+        &self,
+        claims: &Claims,
+        typ: &str,
+    ) -> Result<String, OidcError> {
         let header = JwtHeader {
             alg: "RS256".to_string(),
-            typ: "JWT".to_string(),
+            typ: typ.to_string(),
             kid: self.rsa_kid.clone(),
         };
 
@@ -703,11 +719,20 @@ impl JwtTokenService {
         Ok(format!("{}.{}", signing_input, signature_b64))
     }
 
-    /// Encode a JWT with EdDSA signing.
-    fn encode_jwt_eddsa<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
+    /// Encode a JWT manually: base64url(header) + "." + base64url(payload) + "." + base64url(signature)
+    pub fn encode_jwt<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
+        self.encode_jwt_with_typ(claims, "JWT")
+    }
+
+    /// Encode a JWT with EdDSA signing and an explicit `typ` header.
+    fn encode_jwt_eddsa_with_typ<Claims: Serialize>(
+        &self,
+        claims: &Claims,
+        typ: &str,
+    ) -> Result<String, OidcError> {
         let header = JwtHeader {
             alg: "EdDSA".to_string(),
-            typ: "JWT".to_string(),
+            typ: typ.to_string(),
             kid: self.ed_kid.clone(),
         };
 
@@ -726,7 +751,12 @@ impl JwtTokenService {
         Ok(format!("{}.{}", signing_input, signature_b64))
     }
 
-    /// Encode and sign a logout token (Back-Channel Logout §2.1).
+    /// Encode a JWT with EdDSA signing.
+    fn encode_jwt_eddsa<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
+        self.encode_jwt_eddsa_with_typ(claims, "JWT")
+    }
+
+    /// Encode and sign a logout token (Back-Channel Logout §2.4, `typ: "logout+jwt"`).
     ///
     /// Logout tokens use the same signing infrastructure as ID tokens.
     /// We prefer RS256 for broadest compatibility with RPs.
@@ -734,8 +764,7 @@ impl JwtTokenService {
         &self,
         claims: &Claims,
     ) -> Result<String, OidcError> {
-        // Use RS256 as the primary signing algorithm for logout tokens
-        self.encode_jwt(claims)
+        self.encode_jwt_with_typ(claims, "logout+jwt")
     }
 
     /// Sign data with RSASSA-PKCS1-v1_5-SHA256.
@@ -751,15 +780,19 @@ impl JwtTokenService {
         Ok(signature.to_vec())
     }
 
-    /// Encode a JWT with FIPS 204 ML-DSA-65 signing (opt-in post-quantum signature).
-    fn encode_jwt_mldsa65<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
+    /// Encode a JWT with FIPS 204 ML-DSA-65 signing and explicit `typ` header.
+    fn encode_jwt_mldsa65_with_typ<Claims: Serialize>(
+        &self,
+        claims: &Claims,
+        typ: &str,
+    ) -> Result<String, OidcError> {
         let kid = self
             .mldsa65_kid
             .as_deref()
             .ok_or_else(|| OidcError::Internal("ML-DSA-65 signing key is not configured".into()))?;
         let header = JwtHeader {
             alg: "ML-DSA-65".to_string(),
-            typ: "JWT".to_string(),
+            typ: typ.to_string(),
             kid: kid.to_string(),
         };
 
@@ -776,6 +809,11 @@ impl JwtTokenService {
         let signature_b64 = b64_encode(&signature);
 
         Ok(format!("{}.{}", signing_input, signature_b64))
+    }
+
+    /// Encode a JWT with FIPS 204 ML-DSA-65 signing (opt-in post-quantum signature).
+    fn encode_jwt_mldsa65<Claims: Serialize>(&self, claims: &Claims) -> Result<String, OidcError> {
+        self.encode_jwt_mldsa65_with_typ(claims, "JWT")
     }
 
     /// Sign data with Ed25519 (EdDSA) — raw bytes in, raw 64-byte signature out.
@@ -798,12 +836,11 @@ impl JwtTokenService {
         Ok(sig.encode().as_slice().to_vec())
     }
 
-    /// Verify a JWT and return the payload.
-    /// Dispatches to RS256 or EdDSA verification based on the `alg` header.
-    fn decode_jwt<Claims: for<'de> Deserialize<'de>>(
+    /// Verify a JWT and return `(header, claims)`.
+    fn decode_jwt_with_header<Claims: for<'de> Deserialize<'de>>(
         &self,
         token: &str,
-    ) -> Result<Claims, OidcError> {
+    ) -> Result<(JwtHeader, Claims), OidcError> {
         let parts: Vec<&str> = token.split('.').collect();
         if parts.len() != 3 {
             return Err(OidcError::InvalidTokenSignature);
@@ -839,7 +876,28 @@ impl JwtTokenService {
         let claims: Claims =
             serde_json::from_slice(&claims_json).map_err(|_| OidcError::InvalidTokenSignature)?;
 
-        Ok(claims)
+        Ok((header, claims))
+    }
+
+    #[cfg(test)]
+    fn decode_jwt<Claims: for<'de> Deserialize<'de>>(
+        &self,
+        token: &str,
+    ) -> Result<Claims, OidcError> {
+        self.decode_jwt_with_header(token).map(|(_, claims)| claims)
+    }
+
+    /// Verify an ID token's signature and issuer while allowing expired tokens
+    /// (OIDC RP-Initiated Logout §2 `id_token_hint`).
+    pub fn verify_id_token_ignore_exp(&self, token: &str) -> Result<String, OidcError> {
+        let (header, claims): (JwtHeader, IdTokenClaims) = self.decode_jwt_with_header(token)?;
+        if !header.typ.eq_ignore_ascii_case("JWT") {
+            return Err(OidcError::InvalidTokenSignature);
+        }
+        if claims.iss != self.issuer {
+            return Err(OidcError::InvalidTokenSignature);
+        }
+        Ok(claims.sub)
     }
 
     /// Verify RSASSA-PKCS1-v1_5-SHA256 signature.
@@ -1000,7 +1058,15 @@ impl JwtTokenService {
             ));
         }
 
-        let jwk = find_jwk_in_jwks(jwks, &header.kid, &header.alg)?;
+        let mut jwk = find_jwk_in_jwks(jwks, &header.kid, &header.alg)?;
+        if jwk
+            .get("alg")
+            .and_then(|v| v.as_str())
+            .is_none_or(str::is_empty)
+            && let Some(obj) = jwk.as_object_mut()
+        {
+            obj.insert("alg".into(), serde_json::Value::String(header.alg.clone()));
+        }
         verify_signature_with_jwk(signing_input.as_bytes(), &signature, &jwk)?;
 
         Ok(claims)
@@ -1485,34 +1551,54 @@ impl TokenService for JwtTokenService {
             }
         }
 
+        let mut custom_claims = extra.custom_claims;
+        if extra.act.is_some() {
+            custom_claims.remove("act");
+        }
+
         let claims = AccessTokenClaims {
             sub: subject.to_string(),
             aud,
             iss: self.issuer.clone(),
             exp: now + self.access_token_ttl_secs,
             iat: now,
+            nbf: None,
             jti: Some(generate_opaque_token()?),
             scope: scopes.join(" "),
             azp,
             cnf,
+            act: extra.act,
             authorization_details: authorization_details.cloned(),
             organization: extra.organization,
             realm_access: extra.realm_access,
             resource_access: extra.resource_access,
-            custom_claims: extra.custom_claims,
+            custom_claims,
         };
         match self.access_token_algorithm {
-            Algorithm::Rs256 => self.encode_jwt(&claims),
-            Algorithm::EdDSA => self.encode_jwt_eddsa(&claims),
-            Algorithm::MlDsa65 => self.encode_jwt_mldsa65(&claims),
+            Algorithm::Rs256 => self.encode_jwt_with_typ(&claims, "at+jwt"),
+            Algorithm::EdDSA => self.encode_jwt_eddsa_with_typ(&claims, "at+jwt"),
+            Algorithm::MlDsa65 => self.encode_jwt_mldsa65_with_typ(&claims, "at+jwt"),
         }
     }
 
     async fn verify_access_token(&self, token: &str) -> Result<String, OidcError> {
-        let claims: AccessTokenClaims = self.decode_jwt(token)?;
+        let (header, claims): (JwtHeader, AccessTokenClaims) =
+            self.decode_jwt_with_header(token)?;
+        // RFC 9068 §2.1 / RFC 8725 §3.11: reject logout/dpop/JAR JWTs presented as access tokens.
+        if !header.typ.eq_ignore_ascii_case("at+jwt")
+            && !header.typ.eq_ignore_ascii_case("application/at+jwt")
+            && !header.typ.eq_ignore_ascii_case("JWT")
+        {
+            return Err(OidcError::InvalidTokenSignature);
+        }
         let now = self.now();
-        if claims.exp < now {
+        if claims.exp <= now {
             return Err(OidcError::TokenExpired);
+        }
+        if let Some(nbf) = claims.nbf
+            && now < nbf
+        {
+            return Err(OidcError::InvalidTokenSignature);
         }
         if claims.iss != self.issuer {
             return Err(OidcError::InvalidTokenSignature);
@@ -1524,10 +1610,22 @@ impl TokenService for JwtTokenService {
         &self,
         token: &str,
     ) -> Result<oidc_core::traits::token_service::VerifiedAccessToken, OidcError> {
-        let claims: AccessTokenClaims = self.decode_jwt(token)?;
+        let (header, claims): (JwtHeader, AccessTokenClaims) =
+            self.decode_jwt_with_header(token)?;
+        if !header.typ.eq_ignore_ascii_case("at+jwt")
+            && !header.typ.eq_ignore_ascii_case("application/at+jwt")
+            && !header.typ.eq_ignore_ascii_case("JWT")
+        {
+            return Err(OidcError::InvalidTokenSignature);
+        }
         let now = self.now();
-        if claims.exp < now {
+        if claims.exp <= now {
             return Err(OidcError::TokenExpired);
+        }
+        if let Some(nbf) = claims.nbf
+            && now < nbf
+        {
+            return Err(OidcError::InvalidTokenSignature);
         }
         if claims.iss != self.issuer {
             return Err(OidcError::InvalidTokenSignature);
@@ -1540,6 +1638,7 @@ impl TokenService for JwtTokenService {
             iat: claims.iat,
             scope: claims.scope,
             cnf: claims.cnf,
+            act: claims.act,
             authorization_details: claims.authorization_details,
             organization: claims.organization,
             realm_access: claims.realm_access,
@@ -1549,10 +1648,18 @@ impl TokenService for JwtTokenService {
     }
 
     async fn verify_id_token(&self, token: &str) -> Result<String, OidcError> {
-        let claims: IdTokenClaims = self.decode_jwt(token)?;
+        let (header, claims): (JwtHeader, IdTokenClaims) = self.decode_jwt_with_header(token)?;
+        if !header.typ.eq_ignore_ascii_case("JWT") {
+            return Err(OidcError::InvalidTokenSignature);
+        }
         let now = self.now();
-        if claims.exp < now {
+        if claims.exp <= now {
             return Err(OidcError::TokenExpired);
+        }
+        if let Some(nbf) = claims.nbf
+            && now < nbf
+        {
+            return Err(OidcError::InvalidTokenSignature);
         }
         if claims.iss != self.issuer {
             return Err(OidcError::InvalidTokenSignature);
@@ -1568,6 +1675,10 @@ impl TokenService for JwtTokenService {
     ) -> Result<String, OidcError> {
         let now = self.now();
         let extra = extra.unwrap_or_default();
+        let mut custom_claims = extra.custom_claims;
+        if extra.act.is_some() {
+            custom_claims.remove("act");
+        }
         let claims = IdTokenClaims {
             sub: subject.to_string(),
             aud: if extra.additional_audiences.is_empty() {
@@ -1587,6 +1698,7 @@ impl TokenService for JwtTokenService {
             iss: self.issuer.clone(),
             exp: now + self.id_token_ttl_secs,
             iat: now,
+            nbf: None,
             auth_time: extra.auth_time.unwrap_or(now),
             nonce: extra.nonce,
             sid: extra.sid,
@@ -1619,9 +1731,10 @@ impl TokenService for JwtTokenService {
             roles: extra.roles,
             realm_access: extra.realm_access,
             resource_access: extra.resource_access,
-            custom_claims: extra.custom_claims,
+            custom_claims,
             groups: extra.groups,
             organization: extra.organization,
+            act: extra.act,
         };
         match self.id_token_algorithm {
             Algorithm::Rs256 => self.encode_jwt(&claims),
@@ -1957,10 +2070,12 @@ mod tests {
             iss: "https://test.example.com".to_string(),
             exp: now + 900,
             iat: now,
+            nbf: None,
             jti: None,
             scope: "openid".to_string(),
             azp: None,
             cnf: None,
+            act: None,
             authorization_details: None,
             organization: None,
             realm_access: None,
@@ -1991,10 +2106,12 @@ mod tests {
             iss: "https://test.example.com".to_string(),
             exp: now + 900,
             iat: now,
+            nbf: None,
             jti: None,
             scope: "openid".to_string(),
             azp: None,
             cnf: None,
+            act: None,
             authorization_details: None,
             organization: None,
             realm_access: None,
@@ -2164,6 +2281,7 @@ mod tests {
             iss: "https://test.example.com".to_string(),
             exp: now + 3600,
             iat: now,
+            nbf: None,
             auth_time: now,
             nonce: Some("nonce-abc".to_string()),
             sid: None,
@@ -2196,6 +2314,7 @@ mod tests {
             resource_access: None,
             groups: None,
             organization: None,
+            act: None,
             custom_claims: serde_json::Map::new(),
         };
 
@@ -2216,10 +2335,12 @@ mod tests {
             iss: "https://test.example.com".to_string(),
             exp: now + 900,
             iat: now,
+            nbf: None,
             jti: None,
             scope: "openid".to_string(),
             azp: None,
             cnf: None,
+            act: None,
             authorization_details: None,
             organization: None,
             realm_access: None,
@@ -2249,10 +2370,12 @@ mod tests {
             iss: "https://test.example.com".to_string(),
             exp: now + 900,
             iat: now,
+            nbf: None,
             jti: None,
             scope: "openid".to_string(),
             azp: None,
             cnf: None,
+            act: None,
             authorization_details: None,
             organization: None,
             realm_access: None,

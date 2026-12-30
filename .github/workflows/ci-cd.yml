@@ -28,18 +28,29 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.100.1"
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: front/admin/package-lock.json
+
+      - name: Audit frontend npm dependencies
+        working-directory: ${{ env.FRONTEND_DIR }}
+        run: npm audit --audit-level=high
 
       - name: Install cargo-deny
-        run: cargo install --locked cargo-deny
+        run: cargo install --locked cargo-deny --version 0.19.7
 
       - name: Run cargo-deny security and policy checks
         run: cargo deny --locked check advisories bans licenses sources
@@ -76,10 +87,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-wasip3
           components: rustfmt, clippy
@@ -87,16 +98,16 @@ jobs:
 
       - name: Setup WASI SDK 34 (for aws-lc-rs on wasm32-wasip3)
         id: wasi-sdk
-        uses: bytecodealliance/setup-wasi-sdk-action@v1
+        uses: bytecodealliance/setup-wasi-sdk-action@77d09f3df1e8da344d8403cf8631af8977938b4c # v1
         with:
           version: "34"
           add-to-path: false
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -153,61 +164,60 @@ jobs:
           cargo run --locked -p oidc-wasm-dev -- runtime-test --skip-build
 
       - name: Upload frontend package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: admin-frontend-dist
           path: front/admin/dist
           if-no-files-found: error
 
       - name: Upload frontend WASM package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oidc-admin-wasi-wasm
           path: target/wasm32-wasip3/release/oidc_admin_wasi.wasm
           if-no-files-found: error
 
       - name: Upload backend WASM package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: openid-connect-wasi-wasm
           path: target/wasm32-wasip3/release/openid_connect_wasi.wasm
           if-no-files-found: error
 
-  release_bundle:
-    name: Package release bundle
+  release_build:
+    name: Build release bundle (read-only)
     needs:
       - security
       - validate
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      packages: write
+      contents: read
     env:
       PACKAGE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('manual-{0}', github.run_number) }}
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-wasip3
           toolchain: "1.100.1"
 
       - name: Setup WASI SDK 34 (for aws-lc-rs on wasm32-wasip3)
         id: wasi-sdk
-        uses: bytecodealliance/setup-wasi-sdk-action@v1
+        uses: bytecodealliance/setup-wasi-sdk-action@77d09f3df1e8da344d8403cf8631af8977938b4c # v1
         with:
           version: "34"
           add-to-path: false
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -229,14 +239,14 @@ jobs:
           cat dist/packages/SHA256SUMS.txt
 
       - name: Upload release bundle artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: openid-connect-wasi-release-bundle
           path: dist/packages
           if-no-files-found: error
 
       - name: Upload standalone release WASM artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: openid-connect-wasi-release-wasm
           path: |
@@ -244,18 +254,51 @@ jobs:
             target/wasm32-wasip3/release/openid_connect_wasi.wasm
           if-no-files-found: error
 
+  release_publish:
+    name: Attest and publish release
+    needs:
+      - release_build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      PACKAGE_VERSION: ${{ github.ref_name }}
+
+    steps:
+      - name: Download release bundle artifact
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: openid-connect-wasi-release-bundle
+          path: dist/packages
+
+      - name: Download standalone release WASM artifacts
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: openid-connect-wasi-release-wasm
+          path: dist/wasm
+
+      - name: Attest SLSA build provenance for release artifacts
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/packages/openid-connect-wasi-${{ env.PACKAGE_VERSION }}.tar.gz
+            dist/wasm/oidc_admin_wasi.wasm
+            dist/wasm/openid_connect_wasi.wasm
+
       - name: Publish GitHub release assets
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           files: |
             dist/packages/openid-connect-wasi-${{ env.PACKAGE_VERSION }}.tar.gz
             dist/packages/SHA256SUMS.txt
-            target/wasm32-wasip3/release/oidc_admin_wasi.wasm
-            target/wasm32-wasip3/release/openid_connect_wasi.wasm
+            dist/wasm/oidc_admin_wasi.wasm
+            dist/wasm/openid_connect_wasi.wasm
 
       - name: Install wkg 0.16.3
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
           mkdir -p "$HOME/.local/bin"
           curl -fsSL https://github.com/bytecodealliance/wasm-pkg-tools/releases/download/v0.16.3/wkg-x86_64-unknown-linux-gnu -o "$HOME/.local/bin/wkg"
@@ -264,7 +307,6 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Publish WASI components to GitHub Container Registry (GHCR)
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           WKG_OCI_USERNAME: ${{ github.actor }}
           WKG_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -298,10 +340,10 @@ jobs:
 
           push_component \
             "openid-connect-wasi" \
-            "target/wasm32-wasip3/release/openid_connect_wasi.wasm" \
+            "dist/wasm/openid_connect_wasi.wasm" \
             "OpenID Connect WASI Hub (WASI 0.3 / wasm32-wasip3 backend component)"
 
           push_component \
             "oidc-admin-wasi" \
-            "target/wasm32-wasip3/release/oidc_admin_wasi.wasm" \
+            "dist/wasm/oidc_admin_wasi.wasm" \
             "OpenID Connect WASI Hub Admin UI (WASI 0.3 / wasm32-wasip3 component)"

@@ -30,29 +30,120 @@ pub(crate) async fn current_account(
     state: &OidcState,
     headers: &HeaderMap,
 ) -> Result<AccountContext, OidcError> {
-    let token = headers
+    let auth_header = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| OidcError::AuthenticationFailed("Bearer token required".into()))?
-        .to_string();
-    state
-        .verify_access_token_with_claims_any_issuer(&token)
-        .await?;
+        .ok_or_else(|| OidcError::AuthenticationFailed("Bearer or DPoP token required".into()))?;
+    let (scheme, raw_token) = auth_header
+        .split_once(' ')
+        .filter(|(_, tok)| !tok.trim().is_empty())
+        .ok_or_else(|| OidcError::AuthenticationFailed("Invalid Authorization header".into()))?;
+    let is_dpop_scheme = if scheme.eq_ignore_ascii_case("dpop") {
+        true
+    } else if scheme.eq_ignore_ascii_case("bearer") {
+        false
+    } else {
+        return Err(OidcError::AuthenticationFailed(
+            "Unsupported Authorization scheme".into(),
+        ));
+    };
+    let token = raw_token.trim().to_string();
+
     let mut conn = state.connect().await?;
+    let claims = state
+        .verify_access_token_with_claims_any_issuer_conn(&mut conn, &token)
+        .await?;
+
+    // Enforce sender-constrained token bindings (RFC 8705 mTLS & RFC 9449 DPoP)
+    let has_dpop_binding = claims.cnf.as_ref().and_then(|c| c.get("jkt")).is_some();
+    if is_dpop_scheme && !has_dpop_binding {
+        return Err(OidcError::AuthenticationFailed(
+            "DPoP scheme used with non-DPoP-bound token".into(),
+        ));
+    }
+    if let Some(ref cnf) = claims.cnf {
+        if let Some(expected_x5t) = cnf.get("x5t#S256").and_then(Value::as_str) {
+            let client_cert =
+                crate::tokens::mtls::extract_client_certificate(headers, &state.mtls)?;
+            crate::tokens::mtls::verify_mtls_token_binding(expected_x5t, client_cert.as_ref())?;
+        }
+        if let Some(jkt) = cnf.get("jkt").and_then(Value::as_str) {
+            if jkt.is_empty() || !is_dpop_scheme {
+                return Err(OidcError::AuthenticationFailed(
+                    "DPoP proof required for DPoP-bound token".into(),
+                ));
+            }
+            let dpop_header = headers
+                .get("dpop")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| OidcError::AuthenticationFailed("DPoP header required".into()))?;
+            let now = jiff::Timestamp::now().as_second();
+            // Verify signature, ath, jkt, and replay (htu is checked by the proof verifier;
+            // we validate structural + cryptographic binding + ath + replay).
+            let proof = crate::tokens::dpop::verify_dpop_proof_for_self_service(
+                dpop_header,
+                &state.issuer,
+                &token,
+                now,
+            )?;
+            use subtle::ConstantTimeEq;
+            if proof.jwk_thumbprint.len() != jkt.len()
+                || !bool::from(proof.jwk_thumbprint.as_bytes().ct_eq(jkt.as_bytes()))
+            {
+                return Err(OidcError::AuthenticationFailed(
+                    "DPoP proof key does not match token binding".into(),
+                ));
+            }
+            crate::tokens::dpop::check_and_record_dpop_replay(&mut conn, &proof).await?;
+        }
+    }
+
     let session = SessionRepo
         .find_by_access_token_hash(&mut conn, &sha2_256_hex(&token))
         .await?
+        .filter(|s| !s.revoked && !s.family_revoked && s.expires_at > jiff::Timestamp::now())
         .ok_or_else(|| OidcError::AuthenticationFailed("Active session required".into()))?;
+
+    // Reject tokens scoped exclusively to external third-party resource servers (confused deputy)
+    let issuer_origin = state.base_issuer.trim_end_matches('/');
+    if !session.resource.is_empty()
+        && !session
+            .resource
+            .iter()
+            .any(|res| res.trim_end_matches('/').starts_with(issuer_origin))
+    {
+        return Err(OidcError::AuthorizationDenied(
+            "Token is scoped to an external resource server".into(),
+        ));
+    }
+
+    // Verify realm is enabled
+    match RealmRepo.find_by_id(&mut conn, session.realm_id).await? {
+        Some(realm) if realm.enabled => {}
+        _ => {
+            return Err(OidcError::AuthenticationFailed("Realm is disabled".into()));
+        }
+    }
+
     let user_id = session
         .user_id
         .ok_or_else(|| OidcError::AuthenticationFailed("User session required".into()))?;
     let user = UserRepo
         .find_by_id(&mut conn, user_id)
         .await?
-        .filter(|user| user.enabled)
+        .filter(|user| user.enabled && user.realm_id == session.realm_id)
         .ok_or_else(|| OidcError::AuthenticationFailed("Active user required".into()))?;
+
+    if oidc_repository::repositories::organization_repo::OrganizationRepo
+        .is_managed_user_blocked(&mut conn, user.id)
+        .await?
+    {
+        return Err(OidcError::AuthorizationDenied(
+            "Account organization is disabled".into(),
+        ));
+    }
+
+    let _ = conn.close().await;
     Ok(AccountContext { user, session })
 }
 

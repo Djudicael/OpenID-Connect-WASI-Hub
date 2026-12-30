@@ -730,6 +730,36 @@ async fn connect_transport(
 fn build_tls_client_config(
     config: &DirectLdapConfig,
 ) -> Result<Arc<rustls::ClientConfig>, OidcError> {
+    if config.ca_certificate_pem.is_none() {
+        static DEFAULT_TLS12_13: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
+            std::sync::OnceLock::new();
+        static DEFAULT_TLS13_ONLY: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
+            std::sync::OnceLock::new();
+        let slot = if config.tls_1_3_only {
+            &DEFAULT_TLS13_ONLY
+        } else {
+            &DEFAULT_TLS12_13
+        };
+        return slot
+            .get_or_init(|| {
+                let mut roots = rustls::RootCertStore::empty();
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+                let versions: &[&rustls::SupportedProtocolVersion] = if config.tls_1_3_only {
+                    &[&rustls::version::TLS13]
+                } else {
+                    &[&rustls::version::TLS13, &rustls::version::TLS12]
+                };
+                rustls::ClientConfig::builder_with_provider(crypto)
+                    .with_protocol_versions(versions)
+                    .map_err(|error| format!("TLS configuration failed: {error}"))
+                    .map(|b| Arc::new(b.with_root_certificates(roots).with_no_client_auth()))
+            })
+            .as_ref()
+            .map(Arc::clone)
+            .map_err(|e| OidcError::Internal(e.clone()));
+    }
+
     use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore::empty();
     if let Some(pem) = &config.ca_certificate_pem {
@@ -746,8 +776,6 @@ fn build_tls_client_config(
                 .add(certificate)
                 .map_err(|_| OidcError::InvalidInput("CA certificate is invalid".into()))?;
         }
-    } else {
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     }
     let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let versions: &[&rustls::SupportedProtocolVersion] = if config.tls_1_3_only {
@@ -769,9 +797,31 @@ async fn tls_transport(
     config: &DirectLdapConfig,
 ) -> Result<TlsTransport<ClientTransport>, OidcError> {
     let tls = build_tls_client_config(config)?;
-    TlsTransport::handshake(plain, tls, host)
-        .await
-        .map_err(transport_error)
+    let timeout = Duration::from_secs(config.timeout_seconds.max(1));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        tokio::time::timeout(timeout, TlsTransport::handshake(plain, tls, host))
+            .await
+            .map_err(|_| OidcError::Internal("direct LDAP TLS handshake timed out".into()))?
+            .map_err(transport_error)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use futures_concurrency::future::Race;
+        let hs = async {
+            TlsTransport::handshake(plain, tls, host)
+                .await
+                .map_err(transport_error)
+        };
+        let expired = async {
+            let nanos = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
+            wasip3::clocks::monotonic_clock::wait_for(nanos).await;
+            Err(OidcError::Internal(
+                "direct LDAP TLS handshake timed out".into(),
+            ))
+        };
+        (hs, expired).race().await
+    }
 }
 
 async fn timed_read(

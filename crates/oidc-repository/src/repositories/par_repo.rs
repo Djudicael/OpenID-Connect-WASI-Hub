@@ -63,18 +63,22 @@ impl ParRepo {
         row.map(|r| Self::map_row(&r)).transpose()
     }
 
-    /// Mark a PAR as used.
-    pub async fn mark_used(&self, conn: &mut Connection, id: Uuid) -> Result<(), OidcError> {
-        let sql = "UPDATE pushed_authorization_requests SET used = TRUE WHERE id = $1";
-        conn.execute_params(sql, &[&id])
+    /// Atomically mark an unused, unexpired PAR as used (RFC 9126 §2.2 single-use).
+    /// Returns `true` if this call consumed the PAR, or `false` if already used/expired.
+    pub async fn mark_used(&self, conn: &mut Connection, id: Uuid) -> Result<bool, OidcError> {
+        let sql = "UPDATE pushed_authorization_requests SET used = TRUE \
+                   WHERE id = $1 AND NOT used AND expires_at > NOW()";
+        let affected = conn
+            .execute_params(sql, &[&id])
             .await
             .map_err(mapper::pg_err)?;
-        Ok(())
+        Ok(affected == 1)
     }
 
-    /// Delete expired pushed authorization requests.
+    /// Delete expired pushed authorization requests in a bounded batch.
     pub async fn cleanup_expired(&self, conn: &mut Connection) -> Result<u64, OidcError> {
-        let sql = "DELETE FROM pushed_authorization_requests WHERE expires_at < NOW()";
+        let sql = "DELETE FROM pushed_authorization_requests \
+                   WHERE id IN (SELECT id FROM pushed_authorization_requests WHERE expires_at < NOW() LIMIT 5000)";
         let affected = conn
             .execute_params(sql, &[])
             .await

@@ -408,11 +408,15 @@ impl SessionRepo {
         mapper::i64_(&row, 0)
     }
 
-    /// Delete expired sessions.
+    /// Delete expired sessions in a bounded batch to avoid long table locks and WAL spikes.
     pub async fn cleanup_expired(&self, conn: &mut Connection) -> Result<u64, OidcError> {
         let sql = "DELETE FROM sessions
-                   WHERE (offline_session AND offline_max_expires_at < NOW())
-                      OR (NOT offline_session AND COALESCE(refresh_expires_at, expires_at) < NOW())";
+                   WHERE id IN (
+                       SELECT id FROM sessions
+                       WHERE (offline_session AND offline_max_expires_at < NOW())
+                          OR (NOT offline_session AND COALESCE(refresh_expires_at, expires_at) < NOW())
+                       LIMIT 5000
+                   )";
         let affected = conn
             .execute_params(sql, &[])
             .await

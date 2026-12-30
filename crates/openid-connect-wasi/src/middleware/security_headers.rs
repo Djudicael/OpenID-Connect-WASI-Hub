@@ -27,6 +27,7 @@ fn insert_header_if_absent(
 /// - Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
 /// - Cache-Control: no-store (for OIDC endpoints)
 pub async fn security_headers_middleware(request: Request<Body>, next: Next) -> Response {
+    let path = request.uri().path().to_string();
     let mut response = next.run(request).await;
 
     let headers = response.headers_mut();
@@ -38,11 +39,22 @@ pub async fn security_headers_middleware(request: Request<Body>, next: Next) -> 
         "referrer-policy",
         "strict-origin-when-cross-origin",
     );
-    insert_header_if_absent(
-        headers,
-        "content-security-policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
-    );
+    // Allow auto-submitting POST forms and front-channel logout iframes only on
+    // protocol endpoints that return HTML forms/iframes (form_post, JARM, SAML, logout).
+    let is_html_response = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
+    let is_protocol_html = is_html_response
+        && (path.ends_with("/authorize")
+            || path.ends_with("/logout")
+            || path.contains("/protocol/saml"));
+    let csp = if is_protocol_html {
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src *; form-action *; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    } else {
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    };
+    insert_header_if_absent(headers, "content-security-policy", csp);
     insert_header_if_absent(
         headers,
         "strict-transport-security",

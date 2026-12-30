@@ -454,14 +454,11 @@ async fn test_refresh_token_replay_detected() {
         .await
         .expect("refresh token request failed");
 
-    assert!(
-        refresh_resp.status() == StatusCode::OK || refresh_resp.status() == StatusCode::BAD_REQUEST,
-        "refresh should succeed or fail with 400, got {}",
-        refresh_resp.status()
+    assert_eq!(
+        refresh_resp.status(),
+        StatusCode::OK,
+        "initial refresh token rotation must succeed"
     );
-    if !refresh_resp.status().is_success() {
-        return;
-    }
     let refresh_body: Value = refresh_resp.json().await.expect("response should be JSON");
 
     let new_refresh_token = refresh_body["refresh_token"]
@@ -1505,14 +1502,51 @@ async fn test_token_wrong_audience() {
         .await
         .expect("introspect should be JSON");
 
-    // The token should still be active — introspection doesn't care about audience mismatch
-    // for the introspecting client. The token is valid; it was just issued for a different client.
-    // Alternatively, the server may reject it. Either behavior is acceptable.
-    if intro_body["active"] == true {
-        // Token is still active — introspection doesn't enforce audience matching
-        // This is the common behavior per RFC 7662
-    } else {
-        // Token is inactive — server enforces audience matching on introspection
-        // This is a stricter but valid interpretation
-    }
+    // Introspection enforces session ownership (`session.client_id == client.id`),
+    // so client B MUST NOT introspect a token issued for client A.
+    assert_eq!(
+        intro_body["active"], false,
+        "client B must not be able to introspect client A's token"
+    );
+}
+
+#[tokio::test]
+async fn test_par_private_key_jwt_client_rejects_unauthenticated_client_id() {
+    let app = TestApp::new().await;
+    let redirect_uri = "https://par-pkjwt.example.com/callback";
+    let client_id = "par-private-key-jwt-client";
+    let client_uuid = app
+        .seed_client_with_secret(client_id, "unused-secret", &[redirect_uri])
+        .await;
+
+    let mut conn = app.db_conn().await;
+    conn.execute_params(
+        "UPDATE clients SET token_endpoint_auth_method = 'private_key_jwt' WHERE id = $1",
+        &[&client_uuid],
+    )
+    .await
+    .expect("update client auth method");
+    let _ = conn.close().await;
+
+    // Attempt PAR with only client_id (no client_assertion) — MUST be rejected with 401.
+    let resp = app
+        .client()
+        .post(format!("{}/oidc/par", app.url()))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "client_id={}&redirect_uri={}&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256",
+            urlencoding::encode(client_id),
+            urlencoding::encode(redirect_uri),
+        ))
+        .send()
+        .await
+        .expect("PAR request failed");
+
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "PAR must reject unauthenticated private_key_jwt clients"
+    );
+    let body: Value = resp.json().await.expect("error body should be JSON");
+    assert_eq!(body["error"], "invalid_client");
 }

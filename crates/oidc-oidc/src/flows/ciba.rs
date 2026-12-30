@@ -121,6 +121,7 @@ impl CibaFlow {
                             .then(|| roles.resource_access.clone())
                             .flatten(),
                         mtls_x5t_s256: state.request_mtls_x5t_s256.clone(),
+                        act: None,
                     }),
                 )
                 .await?;
@@ -169,6 +170,7 @@ impl CibaFlow {
                         resource_access: roles.resource_access,
                         groups: None,
                         organization,
+                        act: None,
                     }),
                 )
                 .await?;

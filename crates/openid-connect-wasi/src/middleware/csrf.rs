@@ -31,8 +31,12 @@ pub async fn csrf_middleware(request: Request<Body>, next: Next) -> Response {
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
 
+        use subtle::ConstantTimeEq;
         match (cookie_token.as_deref(), header_token.as_deref()) {
-            (Some(cookie), Some(header)) if cookie == header => {}
+            (Some(cookie), Some(header))
+                if !cookie.is_empty()
+                    && cookie.len() == header.len()
+                    && bool::from(cookie.as_bytes().ct_eq(header.as_bytes())) => {}
             _ => {
                 return (
                     StatusCode::FORBIDDEN,

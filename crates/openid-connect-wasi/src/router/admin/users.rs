@@ -744,6 +744,9 @@ pub async fn assign_role(
     if user.realm_id != role.realm_id {
         return bad_request();
     }
+    if !auth.can_grant_permissions(&role.permissions) {
+        return super::forbidden();
+    }
     match UserRoleRepo.assign(&mut conn, id, req.role_id).await {
         Ok(()) => {
             let audit = oidc_core::models::AuditEvent {
@@ -1096,20 +1099,86 @@ pub async fn impersonate(
         )
             .into_response();
     }
+    // Prevent privilege escalation: caller cannot impersonate a user holding
+    // permissions the caller does not possess.
+    if !auth.is_global_admin() {
+        let target_perms = match UserRoleRepo
+            .find_effective_permissions(&mut conn, user.id)
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::error!("impersonate permission check error: {e}");
+                return internal_error();
+            }
+        };
+        if !auth.can_grant_permissions(&target_perms) {
+            return super::forbidden();
+        }
+    }
+
     let sub = user.id.to_string();
     let act_sub = auth.subject.clone();
     let scope = "openid profile email";
     let audience = vec!["account".to_string()];
-    let token = match state
-        .token_service
-        .encode_access_token_with_act(&sub, &act_sub, scope, &audience, 300)
+    let oidc_state = state.oidc_state();
+    let realm_token_svc = match oidc_state
+        .token_service_for_realm_with_conn(&mut conn, user.realm_id)
+        .await
     {
-        Ok(t) => t,
+        Ok(svc) => svc,
         Err(e) => {
-            tracing::error!("impersonate token encode error: {e}");
+            tracing::error!("impersonate realm token service error: {e}");
             return internal_error();
         }
     };
+    let token =
+        match realm_token_svc.encode_access_token_with_act(&sub, &act_sub, scope, &audience, 300) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::error!("impersonate token encode error: {e}");
+                return internal_error();
+            }
+        };
+    // Record a revocable session when a client exists in the target realm so
+    // impersonation tokens can be audited and revoked immediately.
+    if let Ok(clients) = oidc_repository::repositories::client_repo::ClientRepo
+        .list(&mut conn, Some(user.realm_id), None, 1, 0)
+        .await
+        && let Some(client) = clients.first()
+    {
+        let now = jiff::Timestamp::now();
+        let imp_session = oidc_core::models::Session {
+            id: generate_uuid_v7(),
+            sid: oidc_core::utils::generate_sid().unwrap_or_default(),
+            user_id: Some(user.id),
+            realm_id: user.realm_id,
+            client_id: client.id,
+            grant_type: "impersonation".to_string(),
+            access_token_hash: oidc_core::utils::sha2_256_hex(&token),
+            refresh_token_hash: None,
+            id_token_jti: None,
+            scope: vec!["openid".into(), "profile".into(), "email".into()],
+            revoked: false,
+            expires_at: now + jiff::SignedDuration::from_secs(300),
+            refresh_expires_at: None,
+            offline_session: false,
+            offline_max_expires_at: None,
+            created_at: now,
+            auth_time: Some(now),
+            last_used_at: None,
+            token_family_id: None,
+            previous_session_id: None,
+            rotated_at: None,
+            reused_at: None,
+            family_revoked: false,
+            authorization_details: None,
+            resource: vec![],
+            acr: oidc_core::utils::ACR_BRONZE.to_string(),
+            amr: vec!["impersonation".to_string()],
+        };
+        let _ = SessionRepo.create(&mut conn, &imp_session).await;
+    }
     let audit = oidc_core::models::AuditEvent {
         id: generate_uuid_v7(),
         realm_id: Some(user.realm_id),

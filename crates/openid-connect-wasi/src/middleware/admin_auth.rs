@@ -41,6 +41,8 @@ pub struct AdminAuth {
     pub is_api_key: bool,
     /// The realm ID associated with this authentication.
     pub realm_id: Option<uuid::Uuid>,
+    /// Whether this authenticated caller belongs to the privileged `master` realm.
+    pub is_master_realm: bool,
     /// API-key scopes or effective permissions granted through user roles.
     pub permissions: Vec<String>,
     pub route_authorized: bool,
@@ -56,6 +58,7 @@ impl std::fmt::Debug for AdminAuth {
             .field("subject", &self.subject)
             .field("is_api_key", &self.is_api_key)
             .field("realm_id", &self.realm_id)
+            .field("is_master_realm", &self.is_master_realm)
             .field("permissions", &self.permissions)
             .field("route_authorized", &self.route_authorized)
             .finish()
@@ -71,11 +74,41 @@ impl AdminAuth {
     }
 
     pub fn is_global_admin(&self) -> bool {
-        !self.is_api_key
+        self.is_master_realm
+            && !self.is_api_key
             && self
                 .permissions
                 .iter()
                 .any(|value| value == "admin" || value == "*")
+    }
+
+    /// Return `true` iff the caller is authorized to grant every permission in
+    /// `requested` (prevents privilege escalation via role creation/assignment
+    /// or API key minting).
+    pub fn can_grant_permissions(&self, requested: &[String]) -> bool {
+        if self.is_global_admin() {
+            return true;
+        }
+        requested.iter().all(|perm| {
+            let trimmed = perm.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            if self.has_permission(trimmed) {
+                return true;
+            }
+            // Allow granting an organization-scoped permission when the caller holds
+            // the corresponding realm-wide organization action (e.g. `organizations:write`).
+            let parts: Vec<&str> = trimmed.split(':').collect();
+            if parts.len() == 3
+                && parts[0] == "organizations"
+                && uuid::Uuid::parse_str(parts[1]).is_ok()
+                && !parts[2].is_empty()
+            {
+                return self.has_permission(&format!("organizations:{}", parts[2]));
+            }
+            false
+        })
     }
 
     pub fn has_permission(&self, permission: &str) -> bool {
@@ -392,6 +425,7 @@ impl FromRequestParts<AppState> for AdminAuth {
                 subject: api_key_auth.api_key.id.to_string(),
                 is_api_key: true,
                 realm_id: Some(api_key_auth.api_key.realm_id),
+                is_master_realm: false,
                 permissions: api_key_auth.api_key.scopes,
                 route_authorized: false,
                 db_conn: None,
@@ -419,14 +453,23 @@ impl FromRequestParts<AppState> for AdminAuth {
             return Err(ApiKeyError::Missing);
         };
 
+        // Open ONE DB connection up front and reuse it for JWT key lookup, DPoP
+        // replay check, session, realm, client, user, permissions, realm-scope
+        // check, and the downstream handler.
+        let pg = wasi_pg_client::Connection::connect(&state.db_config)
+            .await
+            .map_err(|_| ApiKeyError::Invalid)?;
+        let mut conn = Connection::from_pg_client(pg);
+
         let oidc_state = state.oidc_state();
         let claims = match oidc_state
-            .verify_access_token_with_claims_any_issuer(token)
+            .verify_access_token_with_claims_any_issuer_conn(&mut conn, token)
             .await
         {
             Ok(claims) => claims,
             Err(e) => {
                 tracing::debug!("OIDC token verification failed: {e}");
+                let _ = conn.close().await;
                 return Err(ApiKeyError::Invalid);
             }
         };
@@ -440,44 +483,64 @@ impl FromRequestParts<AppState> for AdminAuth {
         if let Some(ref cnf) = claims.cnf {
             if let Some(expected_x5t) = cnf.get("x5t#S256").and_then(|v| v.as_str()) {
                 if expected_x5t.is_empty() {
+                    let _ = conn.close().await;
                     return Err(ApiKeyError::Invalid);
                 }
-                let client_cert = oidc_oidc::tokens::mtls::extract_client_certificate(
+                let client_cert = match oidc_oidc::tokens::mtls::extract_client_certificate(
                     &parts.headers,
                     &state.config.mtls,
-                )
-                .map_err(|_| ApiKeyError::Invalid)?;
-                oidc_oidc::tokens::mtls::verify_mtls_token_binding(
+                ) {
+                    Ok(cert) => cert,
+                    Err(_) => {
+                        let _ = conn.close().await;
+                        return Err(ApiKeyError::Invalid);
+                    }
+                };
+                if oidc_oidc::tokens::mtls::verify_mtls_token_binding(
                     expected_x5t,
                     client_cert.as_ref(),
                 )
-                .map_err(|_| ApiKeyError::Invalid)?;
+                .is_err()
+                {
+                    let _ = conn.close().await;
+                    return Err(ApiKeyError::Invalid);
+                }
             }
 
             if let Some(jkt) = cnf.get("jkt").and_then(|v| v.as_str()) {
                 if scheme != AuthScheme::Dpop || jkt.is_empty() {
+                    let _ = conn.close().await;
                     return Err(ApiKeyError::Invalid);
                 }
-                let dpop_header = parts
-                    .headers
-                    .get("dpop")
-                    .and_then(|h| h.to_str().ok())
-                    .ok_or(ApiKeyError::Invalid)?;
+                let Some(dpop_header) = parts.headers.get("dpop").and_then(|h| h.to_str().ok())
+                else {
+                    let _ = conn.close().await;
+                    return Err(ApiKeyError::Invalid);
+                };
                 let expected_htu = format!(
                     "{}{}",
                     state.config.issuer.trim_end_matches('/'),
                     parts.uri.path()
                 );
                 let now_secs = jiff::Timestamp::now().as_second();
-                let proof = verify_dpop_proof(
+                let proof = match verify_dpop_proof(
                     dpop_header,
                     parts.method.as_str(),
                     &expected_htu,
                     Some(token),
                     now_secs,
-                )
-                .map_err(|_| ApiKeyError::Invalid)?;
-                if proof.jwk_thumbprint != jkt {
+                ) {
+                    Ok(proof) => proof,
+                    Err(_) => {
+                        let _ = conn.close().await;
+                        return Err(ApiKeyError::Invalid);
+                    }
+                };
+                use subtle::ConstantTimeEq;
+                if proof.jwk_thumbprint.len() != jkt.len()
+                    || !bool::from(proof.jwk_thumbprint.as_bytes().ct_eq(jkt.as_bytes()))
+                {
+                    let _ = conn.close().await;
                     return Err(ApiKeyError::Invalid);
                 }
                 verified_dpop_proof = Some(proof);
@@ -485,15 +548,9 @@ impl FromRequestParts<AppState> for AdminAuth {
         }
 
         if scheme == AuthScheme::Dpop && !has_dpop_binding {
+            let _ = conn.close().await;
             return Err(ApiKeyError::Invalid);
         }
-
-        // Open ONE DB connection and reuse it for DPoP replay check, session, realm,
-        // client, user, permissions, realm-scope check, and the downstream handler.
-        let pg = wasi_pg_client::Connection::connect(&state.db_config)
-            .await
-            .map_err(|_| ApiKeyError::Invalid)?;
-        let mut conn = Connection::from_pg_client(pg);
 
         if let Some(ref proof) = verified_dpop_proof
             && check_and_record_dpop_replay(&mut conn, proof)
@@ -523,18 +580,36 @@ impl FromRequestParts<AppState> for AdminAuth {
         }
 
         let mut realm_soft_deleted = false;
-        match RealmRepo.find_by_id(&mut conn, session.realm_id).await {
-            Ok(Some(realm)) if realm.enabled => {}
+        let is_master_realm = match RealmRepo.find_by_id(&mut conn, session.realm_id).await {
+            Ok(Some(realm)) if realm.enabled => realm.name == "master",
             Ok(None) if parts.uri.path() == "/api/realms/import" => {
-                // Allow a global admin to restore a soft-deleted realm via
-                // `/api/realms/import`; non-global admins are rejected below.
+                // Allow a master-realm global admin to restore a soft-deleted
+                // realm (including `master`) via `/api/realms/import`.
+                let deleted_master = conn
+                    .query_one_params(
+                        "SELECT name, enabled FROM realms WHERE id = $1",
+                        &[&session.realm_id],
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| {
+                        let name = row.get::<String>(0).unwrap_or_default();
+                        let enabled = row.get::<bool>(1).unwrap_or(false);
+                        enabled && name == "master"
+                    });
+                if !deleted_master {
+                    let _ = conn.close().await;
+                    return Err(ApiKeyError::Invalid);
+                }
                 realm_soft_deleted = true;
+                true
             }
             _ => {
                 let _ = conn.close().await;
                 return Err(ApiKeyError::Invalid);
             }
-        }
+        };
 
         let client = match ClientRepo.find_by_id(&mut conn, session.client_id).await {
             Ok(Some(c)) => c,
@@ -594,6 +669,7 @@ impl FromRequestParts<AppState> for AdminAuth {
             subject,
             is_api_key: false,
             realm_id,
+            is_master_realm,
             permissions,
             route_authorized: false,
             db_conn: None,
@@ -631,10 +707,47 @@ mod tests {
             subject: "user".into(),
             is_api_key: false,
             realm_id: None,
+            is_master_realm: false,
             permissions: permissions.to_vec(),
             route_authorized: false,
             db_conn: None,
         }
+    }
+
+    #[test]
+    fn global_admin_is_strictly_restricted_to_master_realm() {
+        let tenant_admin = AdminAuth {
+            subject: "tenant-user".into(),
+            is_api_key: false,
+            realm_id: Some(uuid::Uuid::now_v7()),
+            is_master_realm: false,
+            permissions: vec!["admin".into()],
+            route_authorized: false,
+            db_conn: None,
+        };
+        assert!(!tenant_admin.is_global_admin());
+
+        let master_admin = AdminAuth {
+            is_master_realm: true,
+            ..tenant_admin.clone()
+        };
+        assert!(master_admin.is_global_admin());
+
+        let master_api_key = AdminAuth {
+            is_api_key: true,
+            ..master_admin
+        };
+        assert!(!master_api_key.is_global_admin());
+    }
+
+    #[test]
+    fn can_grant_permissions_blocks_privilege_escalation() {
+        let role_writer = auth(&["roles:write".into(), "users:read".into()]);
+        assert!(role_writer.can_grant_permissions(&["roles:write".into()]));
+        assert!(!role_writer.can_grant_permissions(&["admin".into()]));
+        assert!(!role_writer.can_grant_permissions(&["*".into()]));
+        assert!(!role_writer.can_grant_permissions(&["users:write".into()]));
+        assert!(!role_writer.can_grant_permissions(&["users:*".into()]));
     }
 
     #[test]

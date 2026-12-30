@@ -59,9 +59,13 @@ pub async fn logout_handler(
     if let Some(id_token_hint) = params.get("id_token_hint")
         && let Some(ref mut c) = conn
     {
-        // Best-effort transaction: begin, revoke, commit (ignore errors)
+        // Best-effort transaction: begin, revoke, commit (ignore errors).
+        // Per OIDC RP-Initiated Logout §2, expired `id_token_hint` values remain valid
+        // hints as long as their signature and issuer verify.
         if c.begin().await.is_ok() {
-            if let Ok(subject) = state.verify_id_token_any_issuer(id_token_hint).await
+            if let Ok(subject) = state
+                .verify_id_token_any_issuer_ignore_exp(id_token_hint)
+                .await
                 && let Ok(user_id) = subject.parse::<uuid::Uuid>()
             {
                 user_id_opt = Some(user_id);
@@ -82,9 +86,9 @@ pub async fn logout_handler(
 
     // Also try to extract session from cookie if id_token_hint wasn't provided
     if user_id_opt.is_none()
-        && let Ok(key) = state.decode_encryption_key()
+        && let Ok(ring) = state.decode_encryption_key_ring()
         && let Some(session_id_str) =
-            session_cookie::extract_session_id_from_headers(&headers, &key)
+            session_cookie::extract_session_id_from_headers_with_ring(&headers, &ring)
         && let Ok(sid_uuid) = uuid::Uuid::parse_str(&session_id_str)
         && let Some(ref mut c) = conn
         && let Ok(Some(session)) = SessionRepo.find_by_id(c, sid_uuid).await

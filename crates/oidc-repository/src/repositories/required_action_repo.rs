@@ -117,4 +117,11 @@ impl RequiredActionRepo {
         .map_err(mapper::pg_err)?;
         Ok(())
     }
+
+    /// Delete expired required-action sessions in a bounded batch.
+    pub async fn cleanup_expired(&self, conn: &mut Connection) -> Result<u64, OidcError> {
+        let sql = "DELETE FROM required_action_sessions \
+                   WHERE id IN (SELECT id FROM required_action_sessions WHERE expires_at <= NOW() LIMIT 5000)";
+        conn.execute_params(sql, &[]).await.map_err(mapper::pg_err)
+    }
 }

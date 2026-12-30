@@ -184,9 +184,11 @@ async function main() {
     'token_exchange_subject_token_types_supported',
   ];
 
+  const planResults = [];
+
   try {
     if (PLAN_FILTER === 'all' || PLAN_FILTER === 'basic') {
-      await runPlan(browser, {
+      planResults.push(await runPlan(browser, {
         name: 'oidcc-basic-certification-test-plan',
         variant: {
           server_metadata: 'discovery',
@@ -210,7 +212,7 @@ async function main() {
             scope: 'openid profile email',
           },
         },
-      });
+      }));
     }
 
     if (PLAN_FILTER === 'all' || PLAN_FILTER === 'fapi2') {
@@ -219,7 +221,7 @@ async function main() {
       const c2Cert = fs.readFileSync(path.join(CERTS_DIR, 'client2.crt'), 'utf8');
       const c2Key = fs.readFileSync(path.join(CERTS_DIR, 'client2.key'), 'utf8');
 
-      await runPlan(browser, {
+      planResults.push(await runPlan(browser, {
         name: 'fapi2-security-profile-id2-test-plan',
         variant: {
           client_auth_type: 'mtls',
@@ -251,10 +253,21 @@ async function main() {
             resourceUrl: `${HUB_ISSUER.replace('https://auth.', 'https://mtls.auth.')}/protocol/openid-connect/userinfo`,
           },
         },
-      });
+      }));
     }
   } finally {
     await browser.close();
+  }
+
+  const failingResults = new Set(['FAILED', 'INTERRUPTED', 'ERROR', 'TIMEOUT', 'UNKNOWN']);
+  const totalFailures = planResults.reduce((acc, plan) => {
+    const failedModules = (plan.modules || []).filter((m) => failingResults.has(m.result));
+    return acc + failedModules.length;
+  }, 0);
+
+  if (totalFailures > 0) {
+    console.error(`\nConformance run failed: ${totalFailures} module(s) did not pass.`);
+    process.exit(1);
   }
 }
 

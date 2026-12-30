@@ -84,6 +84,7 @@ async fn realm_and_server(
     let realm = RealmRepo
         .find_by_name(&mut conn, realm_name)
         .await?
+        .filter(|realm| realm.enabled)
         .ok_or_else(|| OidcError::NotFound("realm".into()))?;
     let server = ClientRepo
         .find_by_client_id_in_realm(&mut conn, server_client_id, realm.id)
@@ -98,14 +99,48 @@ async fn require_resource_server_token(
     headers: &HeaderMap,
     server: &oidc_core::models::Client,
 ) -> Result<(), OidcError> {
+    let raw_token = bearer(headers)?;
+    let mut conn = state.connect().await?;
     let claims = state
-        .verify_access_token_with_claims_any_issuer(bearer(headers)?)
+        .verify_access_token_with_claims_any_issuer_conn(&mut conn, raw_token)
         .await?;
-    if claims.sub != server.client_id && !aud_contains(&claims.aud, &server.client_id) {
+    // Strictly require a Protection API Token (PAT) issued directly to the resource
+    // server (`sub == server.client_id`), never an arbitrary end-user token that
+    // merely lists `server.client_id` in `aud`.
+    if claims.sub != server.client_id {
         return Err(OidcError::AuthorizationDenied(
-            "token is not valid for this resource server".into(),
+            "protection API requires a resource server PAT".into(),
         ));
     }
+
+    // Enforce mTLS certificate binding when present on the PAT (RFC 8705 §3).
+    if let Some(expected_x5t) = claims
+        .cnf
+        .as_ref()
+        .and_then(|c| c.get("x5t#S256"))
+        .and_then(Value::as_str)
+    {
+        let client_cert = crate::tokens::mtls::extract_client_certificate(headers, &state.mtls)?;
+        crate::tokens::mtls::verify_mtls_token_binding(expected_x5t, client_cert.as_ref())?;
+    }
+
+    // Verify the PAT corresponds to an active, non-revoked machine session for this client.
+    let token_hash = oidc_core::utils::sha2_256_hex(raw_token);
+    let session = oidc_repository::repositories::session_repo::SessionRepo
+        .find_by_access_token_hash(&mut conn, &token_hash)
+        .await?
+        .filter(|s| {
+            !s.revoked
+                && !s.family_revoked
+                && s.expires_at > Timestamp::now()
+                && s.client_id == server.id
+                && s.user_id.is_none()
+        })
+        .ok_or_else(|| {
+            OidcError::AuthorizationDenied("resource server PAT session is not active".into())
+        })?;
+    let _ = session;
+    let _ = conn.close().await;
     Ok(())
 }
 

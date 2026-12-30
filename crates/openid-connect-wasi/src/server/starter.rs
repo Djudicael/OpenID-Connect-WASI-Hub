@@ -19,7 +19,7 @@ pub fn build_router_with_config(config: AppConfig) -> Router {
     build_router_with_state(state)
 }
 
-fn build_router_with_state(state: AppState) -> Router {
+pub fn build_router_with_state(state: AppState) -> Router {
     // Rate limiter shared state. In `local` mode this is a per-instance in-memory
     // safety net; in `proxy` mode the upstream gateway is expected to be the
     // production source of truth.
@@ -70,17 +70,23 @@ pub async fn run_tcp(app: Router, addr: &str, port: u16) -> anyhow::Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
     #[cfg(unix)]
-    {
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install SIGTERM handler");
-        sigterm.recv().await;
-    }
-    #[cfg(windows)]
-    {
-        let mut ctrl_c =
-            tokio::signal::windows::ctrl_c().expect("failed to install Ctrl-C handler");
-        ctrl_c.recv().await;
+    let terminate = async {
+        if let Ok(mut sigterm) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sigterm.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
     }
     tracing::info!("shutdown signal received, starting graceful shutdown");
 }

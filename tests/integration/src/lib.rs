@@ -59,6 +59,9 @@ pub mod oidc_tests;
 pub mod mtls_tests;
 
 #[cfg(test)]
+pub mod token_exchange_tests;
+
+#[cfg(test)]
 pub mod realm_oidc_tests;
 
 #[cfg(test)]

@@ -78,7 +78,7 @@ impl JwtBearerFlow {
             .map_err(|_| OidcError::InvalidClientAssertion("invalid claims JSON".into()))?;
 
         // ── Step 2: Validate required claims per RFC 7523 §3 ──
-        let token_endpoint = format!("{}/oidc/token", state.issuer);
+        let token_endpoint = state.token_endpoint_uri();
         let now = jiff::Timestamp::now().as_second();
 
         // iss must match the authenticated client_id
@@ -93,8 +93,8 @@ impl JwtBearerFlow {
             ));
         }
 
-        // aud must be the token endpoint URL
-        if claims.aud != token_endpoint {
+        // aud must be the token endpoint URL (also accept base /oidc/token when non-realm)
+        if claims.aud != token_endpoint && claims.aud != format!("{}/oidc/token", state.issuer) {
             tracing::warn!(
                 "JWT bearer assertion aud mismatch: expected={}, got={}",
                 token_endpoint,
@@ -105,20 +105,25 @@ impl JwtBearerFlow {
             ));
         }
 
-        // exp must not be in the past
-        if claims.exp < now {
+        // exp must be in the future
+        if claims.exp <= now {
             return Err(OidcError::InvalidClientAssertion(
                 "JWT bearer assertion expired".into(),
             ));
         }
 
-        // iat must not be too far in the future (≤ 5 minutes)
-        if let Some(iat) = claims.iat
-            && iat > now + 300
-        {
-            return Err(OidcError::InvalidClientAssertion(
-                "JWT bearer assertion issued too far in the future".into(),
-            ));
+        // iat must not be too far in the future (≤ 5 minutes) and assertion TTL ≤ 10 minutes
+        if let Some(iat) = claims.iat {
+            if iat > now + 300 {
+                return Err(OidcError::InvalidClientAssertion(
+                    "JWT bearer assertion issued too far in the future".into(),
+                ));
+            }
+            if claims.exp - iat > 600 {
+                return Err(OidcError::InvalidClientAssertion(
+                    "JWT bearer assertion lifetime exceeds maximum allowed".into(),
+                ));
+            }
         }
 
         // ── Step 3: Look up the client and verify the JWT signature ──
@@ -131,20 +136,35 @@ impl JwtBearerFlow {
                 None => return Err(OidcError::InvalidClient),
             };
 
-            // The client must have JWKS registered to verify the assertion
-            let jwks = client.jwks.as_ref().ok_or_else(|| {
-                OidcError::InvalidClientAssertion(
-                    "client has no jwks registered for JWT bearer verification".into(),
-                )
-            })?;
+            // The client must have JWKS (inline or jwks_uri) registered to verify the assertion
+            let jwks = crate::tokens::client_jwks::resolve_client_jwks(&client).await?;
 
             // Verify the signature against the client's JWKS
-            let jwk = crate::tokens::jwt_service::find_jwk_in_jwks(jwks, &header.kid, &header.alg)?;
+            let jwk =
+                crate::tokens::jwt_service::find_jwk_in_jwks(&jwks, &header.kid, &header.alg)?;
             crate::tokens::jwt_service::verify_signature_with_jwk(
                 signing_input.as_bytes(),
                 &signature,
                 &jwk,
             )?;
+
+            // Enforce jti replay protection when jti is present (RFC 7523 §3)
+            if let Some(ref jti) = claims.jti
+                && !jti.is_empty()
+            {
+                let replay_hash = sha2_256_hex(&format!("jwt-bearer:{}:{}", client.id, jti));
+                let exp_ts = jiff::Timestamp::from_second(claims.exp).unwrap_or_else(|_| {
+                    jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5)
+                });
+                let inserted = oidc_repository::repositories::dpop_replay_repo::DpopReplayRepo
+                    .record_once(&mut conn, &replay_hash, exp_ts)
+                    .await?;
+                if !inserted {
+                    return Err(OidcError::InvalidClientAssertion(
+                        "JWT bearer assertion jti has already been used".into(),
+                    ));
+                }
+            }
 
             // ── Step 4: Determine the subject and scopes ──
             let is_self_issued = claims.sub == claims.iss;
@@ -193,7 +213,12 @@ impl JwtBearerFlow {
                 })?;
 
                 let user = match UserRepo.find_by_id(&mut conn, user_uuid).await? {
-                    Some(u) if u.enabled => u,
+                    Some(u) if u.enabled && u.realm_id == client.realm_id => u,
+                    Some(u) if u.realm_id != client.realm_id => {
+                        return Err(OidcError::InvalidClientAssertion(
+                            "user referenced in sub does not belong to client realm".into(),
+                        ));
+                    }
                     Some(_) => {
                         return Err(OidcError::InvalidClientAssertion(
                             "user referenced in sub is disabled".into(),
@@ -205,6 +230,14 @@ impl JwtBearerFlow {
                         ));
                     }
                 };
+                if oidc_repository::repositories::organization_repo::OrganizationRepo
+                    .is_managed_user_blocked(&mut conn, user.id)
+                    .await?
+                {
+                    return Err(OidcError::InvalidClientAssertion(
+                        "user referenced in sub is blocked by organization policy".into(),
+                    ));
+                }
 
                 // Compute subject based on client's subject_type
                 let subject = if client.subject_type == "pairwise" {

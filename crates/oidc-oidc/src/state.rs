@@ -175,7 +175,7 @@ impl OidcState {
         let mut cache = self
             .realm_token_services
             .lock()
-            .map_err(|e| oidc_core::OidcError::Internal(e.to_string()))?;
+            .unwrap_or_else(|e| e.into_inner());
         if !cache.contains_key(&cache_key)
             && cache.len() >= Self::MAX_REALM_TOKEN_SERVICES_CACHE
             && let Some(evict_key) = cache.keys().next().cloned()
@@ -197,7 +197,7 @@ impl OidcState {
             let cache = self
                 .realm_token_services
                 .lock()
-                .map_err(|e| oidc_core::OidcError::Internal(e.to_string()))?;
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(svc) = cache.get(&cache_key) {
                 return Ok(svc.clone());
             }
@@ -223,7 +223,7 @@ impl OidcState {
             let cache = self
                 .realm_token_services
                 .lock()
-                .map_err(|e| oidc_core::OidcError::Internal(e.to_string()))?;
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(svc) = cache.get(&cache_key) {
                 return Ok(svc.clone());
             }
@@ -305,6 +305,21 @@ impl OidcState {
             .token_service_for_token_context(&claims.iss, client_id.as_deref())
             .await?;
         token_service.verify_id_token(token).await
+    }
+
+    /// Verify an ID token's signature and issuer while allowing expired tokens
+    /// (required for OIDC RP-Initiated Logout §2 `id_token_hint`).
+    pub async fn verify_id_token_any_issuer_ignore_exp(
+        &self,
+        token: &str,
+    ) -> Result<String, oidc_core::OidcError> {
+        let claims: crate::tokens::jwt_service::IdTokenClaims =
+            Self::decode_jwt_payload_unverified(token)?;
+        let client_id = Self::client_id_from_aud(&claims.aud);
+        let token_service = self
+            .token_service_for_token_context(&claims.iss, client_id.as_deref())
+            .await?;
+        token_service.verify_id_token_ignore_exp(token)
     }
 
     async fn token_service_for_token_context(

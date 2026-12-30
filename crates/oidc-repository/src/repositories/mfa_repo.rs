@@ -296,4 +296,11 @@ impl MfaRepo {
         .map_err(mapper::pg_err)?;
         Ok(())
     }
+
+    /// Delete expired MFA ceremonies in a bounded batch.
+    pub async fn cleanup_expired(&self, conn: &mut Connection) -> Result<u64, OidcError> {
+        let sql = "DELETE FROM mfa_ceremonies \
+                   WHERE id IN (SELECT id FROM mfa_ceremonies WHERE expires_at <= NOW() LIMIT 5000)";
+        conn.execute_params(sql, &[]).await.map_err(mapper::pg_err)
+    }
 }

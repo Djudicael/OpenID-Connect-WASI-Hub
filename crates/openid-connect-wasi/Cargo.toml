@@ -38,6 +38,7 @@ hex = { workspace = true }
 getrandom = { workspace = true }
 aes-gcm = { workspace = true }
 argon2 = { workspace = true }
+subtle = { workspace = true }
 urlencoding = { workspace = true }
 async-trait = { workspace = true }
 
