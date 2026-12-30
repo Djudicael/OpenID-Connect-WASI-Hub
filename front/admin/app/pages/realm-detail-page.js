@@ -295,7 +295,7 @@ class RealmDetailPage extends BaseComponent {
                   <div class="field"><label class="field-label">Favicon URL</label><input class="field-input" type="text" .value=${this._getThemeValue(realm,'favicon_url')} @input=${e=>this._updateThemeField('favicon_url',e.target.value)} /><div class="hint">Use an HTTPS URL or a path beginning with /</div></div>
                   <div class="field"><label class="field-label">Font Family</label><input class="field-input" type="text" .value=${this._getThemeValue(realm,'font_family') || 'system-ui, sans-serif'} @input=${e=>this._updateThemeField('font_family',e.target.value)} /></div>
                   <div class="field"><label class="field-label">Footer Text</label><input class="field-input" type="text" .value=${this._getThemeValue(realm,'footer_text') || 'Powered by OpenID Connect Hub'} @input=${e=>this._updateThemeField('footer_text',e.target.value)} /></div>
-                  <a class="btn btn--ghost btn--md" href=${`/realms/${encodeURIComponent(realm.name)}/login?ui_locales=${encodeURIComponent(this._state.presentationLocale)}`} target="_blank">Preview sign-in page</a>
+                  <a class="btn btn--ghost btn--md" href=${`/realms/${encodeURIComponent(realm.name)}/login?ui_locales=${encodeURIComponent(this._state.presentationLocale)}`} target="_blank" rel="noopener noreferrer">Preview sign-in page</a>
                   </div>
                   <hr style="border:none;border-top:1px solid #e2e8f0;margin:1.5rem 0;" />
                   <div data-doc-section="localization">

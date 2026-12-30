@@ -98,6 +98,16 @@ class RouterOutlet extends HTMLElement {
 
     if (!route.public) {
       if (!authService.isAuthenticated()) {
+        if (authService.hasRefreshableSession()) {
+          authService.refreshSession().then((ok) => {
+            if (ok) {
+              this._match();
+            } else {
+              this._navigate('/login');
+            }
+          });
+          return;
+        }
         this._navigate('/login');
         return;
       }

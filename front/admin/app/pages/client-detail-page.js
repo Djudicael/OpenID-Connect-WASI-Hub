@@ -4,13 +4,17 @@ import { getClient, getClientCiba, updateClient, updateClientCiba } from '../ser
 import { navigate } from '../core/router.js';
 import { showToast } from '../components/ui/toast.js';
 
+const ConfirmDialog = customElements.get('c-modal');
+
 const GRANT_TYPES = [
-  { value: 'urn:openid:params:grant-type:ciba', label: 'CIBA', desc: 'User approval on a separate signed-in device' },
-  { value: 'urn:ietf:params:oauth:grant-type:uma-ticket', label: 'UMA Permission Ticket', desc: 'Exchange permission tickets for RPT access tokens' },
   { value: 'authorization_code', label: 'Authorization Code', desc: 'Standard web app flow' },
   { value: 'refresh_token', label: 'Refresh Token', desc: 'Long-lived sessions' },
   { value: 'client_credentials', label: 'Client Credentials', desc: 'Server-to-server' },
+  { value: 'urn:ietf:params:oauth:grant-type:token-exchange', label: 'Token Exchange (RFC 8693)', desc: 'Delegation (act) and scoped run-grant token exchange' },
+  { value: 'urn:ietf:params:oauth:grant-type:jwt-bearer', label: 'JWT Bearer (RFC 7523)', desc: 'Signed assertion grant' },
   { value: 'device_code', label: 'Device Code', desc: 'TVs, IoT, CLI apps' },
+  { value: 'urn:openid:params:grant-type:ciba', label: 'CIBA', desc: 'User approval on a separate signed-in device' },
+  { value: 'urn:ietf:params:oauth:grant-type:uma-ticket', label: 'UMA Permission Ticket', desc: 'Exchange permission tickets for RPT access tokens' },
   { value: 'authorization_code_oidc', label: 'Auth Code + OIDC', desc: 'With OpenID Connect' },
 ];
 
@@ -99,7 +103,7 @@ class ClientDetailPage extends BaseComponent {
   async _loadClient(id) {
     this.setState({ loading: true });
     try {
-      const [client, ciba] = await Promise.all([getClient(id), getClientCiba(id)]);
+      const [client, ciba] = await Promise.all([getClient(id, this.signal), getClientCiba(id, this.signal)]);
       const jwksText = client.jwks ? JSON.stringify(client.jwks, null, 2) : '';
       this.setState({
         client,
@@ -309,14 +313,62 @@ class ClientDetailPage extends BaseComponent {
     this._updateField('allowed_grant_types', arr);
   }
 
-  _navigateAway(path) {
+  async _navigateAway(path) {
     if (this._state.dirty) {
-      if (!confirm('You have unsaved changes. Are you sure you want to leave?')) {
+      const leave = await ConfirmDialog.confirm('You have unsaved changes. Leave without saving?', 'Unsaved Changes');
+      if (!leave) {
         return;
       }
     }
     this.setState({ dirty: false });
     navigate(path);
+  }
+
+  async _copyClientId() {
+    const clientId = this._state.client?.client_id;
+    if (!clientId) return;
+    try {
+      await navigator.clipboard.writeText(clientId);
+      showToast('Client ID copied', 'success');
+    } catch {
+      showToast('Could not copy Client ID', 'error');
+    }
+  }
+
+  _mtlsSubjectCount(client) {
+    return [
+      client.tls_client_auth_subject_dn,
+      client.tls_client_auth_san_dns,
+      client.tls_client_auth_san_uri,
+      client.tls_client_auth_san_ip,
+      client.tls_client_auth_san_email,
+    ].filter(v => (v || '').trim().length > 0).length;
+  }
+
+  _postureBadges(client) {
+    const badges = [];
+    badges.push(client.enabled
+      ? { label: 'Enabled', tone: 'success' }
+      : { label: 'Disabled', tone: 'warn' });
+    if (client.pkce_required) badges.push({ label: 'PKCE S256', tone: 'info' });
+    if (client.token_endpoint_auth_method === 'tls_client_auth' || client.token_endpoint_auth_method === 'self_signed_tls_client_auth') {
+      badges.push({ label: `mTLS (${client.token_endpoint_auth_method})`, tone: 'info' });
+    } else if (client.token_endpoint_auth_method === 'private_key_jwt') {
+      badges.push({ label: 'private_key_jwt', tone: 'info' });
+    }
+    if (client.tls_client_certificate_bound_access_tokens) {
+      badges.push({ label: 'Cert-Bound (x5t#S256)', tone: 'success' });
+    }
+    if ((client.allowed_grant_types || []).includes('urn:ietf:params:oauth:grant-type:token-exchange')) {
+      badges.push({ label: 'Token Exchange', tone: 'info' });
+    }
+    if (client.subject_type === 'pairwise') {
+      badges.push({ label: 'Pairwise sub', tone: 'neutral' });
+    }
+    if (client.id_token_encrypted_response_alg) {
+      badges.push({ label: `JWE (${client.id_token_encrypted_response_alg})`, tone: 'neutral' });
+    }
+    return badges;
   }
 
   template() {
@@ -332,6 +384,9 @@ class ClientDetailPage extends BaseComponent {
           ? html`
                 <div class="form">
                   <div class="info-row">Internal ID: ${client.id}</div>
+                  <div class="posture-badges" aria-label="Client security posture">
+                    ${this._postureBadges(client).map(b => html`<span class="posture-badge ${b.tone}">${b.label}</span>`)}
+                  </div>
 
                   <div class="field">
                     <label class="field-label">Name</label>
@@ -340,7 +395,10 @@ class ClientDetailPage extends BaseComponent {
 
                   <div class="field">
                     <label class="field-label">Client ID</label>
-                    <input class="field-input" type="text" .value=${client.client_id || ''} readonly />
+                    <div class="copy-row">
+                      <input class="field-input" type="text" .value=${client.client_id || ''} readonly />
+                      <c-button variant="secondary" size="sm" @click=${() => this._copyClientId()}>Copy</c-button>
+                    </div>
                     <div class="hint">The OAuth2 client_id — cannot be changed after creation</div>
                   </div>
 
@@ -444,9 +502,12 @@ class ClientDetailPage extends BaseComponent {
                     </div>
                   </div>
 
-                  <div class="section">
+                  <div class="section" data-doc-section="mtls-settings">
                     <div class="section-title">Mutual-TLS (RFC 8705)</div>
-                    <p class="hint">Requires reverse-proxy mTLS termination with <code>OIDC_MTLS_TRUST_PROXY_CERT_HEADER=true</code>. For <code>tls_client_auth</code>, configure exactly one subject identifier below; for <code>self_signed_tls_client_auth</code>, register the certificate in the client JWKS.</p>
+                    <p class="hint">Requires reverse-proxy mTLS termination with <code>OIDC_MTLS_TRUST_PROXY_CERT_HEADER=true</code>. For <code>tls_client_auth</code>, configure exactly one subject identifier below; for <code>self_signed_tls_client_auth</code>, register the certificate in the client JWKS (or via <code>jwks_uri</code>).</p>
+                    ${client.token_endpoint_auth_method === 'tls_client_auth' && this._mtlsSubjectCount(client) !== 1
+                      ? html`<div class="mtls-warning" role="status">PKI Mutual-TLS (<code>tls_client_auth</code>) requires <strong>exactly one</strong> subject identifier below (currently ${this._mtlsSubjectCount(client)} configured).</div>`
+                      : ''}
                     <label class="checkbox-row">
                       <input type="checkbox" ?checked=${Boolean(client.tls_client_certificate_bound_access_tokens)} @change=${(e) => this._updateField('tls_client_certificate_bound_access_tokens', e.target.checked)} />
                       Certificate-Bound Access Tokens (<code>cnf.x5t#S256</code>)
@@ -585,9 +646,6 @@ class ClientDetailPage extends BaseComponent {
                       ${saving ? 'Saving...' : 'Save Changes'}${dirty ? html`<span class="dirty-indicator"></span>` : ''}
                     </c-button>
                     <c-button variant="ghost" @click=${() => this._navigateAway('/clients')}>Cancel</c-button>
-                    <c-button variant="secondary" disabled title="Endpoint not yet available">
-                      Reset Secret
-                    </c-button>
                   </div>
                 </div>
               `

@@ -2,13 +2,35 @@ import { html } from 'lit-html';
 import { BaseComponent } from '../core/component.js';
 import { authService } from '../auth/auth-service.js';
 
+function sanitizeSameOriginRedirect(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed, window.location.origin);
+    if (parsed.origin !== window.location.origin) return null;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 class LoginPage extends BaseComponent {
   constructor() {
     super();
     const query = new URLSearchParams(window.location.search);
-    this._returnTo = query.get('return_to');
-    this._continueTo = query.get('continue_to');
+    this._returnTo = sanitizeSameOriginRedirect(query.get('return_to'));
+    this._continueTo = sanitizeSameOriginRedirect(query.get('continue_to'));
     this._initialActionToken = query.get('action_token');
+    if (this._initialActionToken) {
+      // Strip sensitive action_token from the address bar / browser history immediately.
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('action_token');
+      window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+    }
     try {
       const request = this._returnTo ? new URL(this._returnTo, window.location.origin) : null;
       this._authContext = request ? {

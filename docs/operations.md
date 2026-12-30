@@ -16,15 +16,15 @@ That guide covers `cargo-deny` policy checks, post-quantum TLS verification
 
 ## Monitor availability
 
-Use these unauthenticated health endpoints from the platform:
+Use these unauthenticated health endpoints on both the Hub backend and the Admin UI component:
 
 | Endpoint | Use |
 |---|---|
 | `/health/live` | Process or component liveness |
-| `/health/ready` | Readiness to receive traffic |
+| `/health/ready` | Readiness to receive traffic (checks PostgreSQL connectivity on the Hub) |
 | `/health` | General health check |
 
-Keep health checks separate from user sign-in checks. A successful liveness response does not prove that an application callback, email provider, or external identity provider is configured correctly.
+Set `OIDC_LOG_FORMAT=json` for structured JSON logs in log-aggregation pipelines (default: compact text). Keep health checks separate from user sign-in checks; a successful liveness response does not prove that an application callback, email provider, or external identity provider is configured correctly.
 
 ### HTTP caching and database connections in WASI
 
@@ -49,9 +49,11 @@ Keep application and gateway request logs with the response `X-Request-ID` so an
 
 ## Remove expired records
 
-Open **Maintenance** and choose **Run Cleanup Now**. The operation permanently removes expired sessions, password-reset tokens, email-verification tokens, account-recovery tokens, device codes, authorization codes, and pushed authorization requests. The page reports how many rows were removed from each area.
+Open **Maintenance** and choose **Run Cleanup Now**. The operation permanently removes expired records in bounded batches across all ephemeral tables: sessions, password-reset tokens, email-verification tokens, account-recovery tokens, device codes, CIBA requests, authorization codes, pushed authorization requests (PAR), authorization grants, SAML state, DPoP replay entries, MFA ceremonies, required action sessions, and social login states. The page reports the total records removed and a per-category breakdown.
 
-Run cleanup according to your data-volume and retention needs. Review the result rather than repeatedly running it when no expired data exists.
+![The Maintenance page showing the Cleanup Results summary and per-table counts](assets/operations/maintenance-cleanup.png)
+
+Run cleanup according to your data-volume and retention needs (or trigger `POST /api/maintenance/cleanup` on a schedule with a `maintenance:execute` API key). Review the result rather than repeatedly running it when no expired data exists.
 
 ## Process workflow timers
 
@@ -68,6 +70,7 @@ Realm export is a portable identity configuration and data archive. Continue to 
 - Set `sslmode=verify-full` (or at minimum `verify-ca` / `require` with a trusted CA) in `OIDC_DATABASE_URL` for every production deployment. Leaving `sslmode` unset or set to `prefer` / `allow` / `disable` allows a silent downgrade to cleartext; when `OIDC_ISSUER` starts with `https://`, the Hub logs a startup warning if `OIDC_DATABASE_URL` does not enforce TLS.
 - For direct LDAPS or StartTLS user federation against TLS 1.3-capable directories, set `"tls_1_3_only": true` in the provider configuration to prevent silent TLS 1.2 downgrade and guarantee `X25519MLKEM768` eligibility.
 - Terminate inbound HTTPS with `X25519MLKEM768` TLS 1.3 at the reverse proxy; see [Deployment proxy](../deploy/proxy-cookbook.md#post-quantum-tls-13-x25519mlkem768-termination).
+- Outbound HTTP requests (dynamic `jwks_uri`, external identity providers, CIBA ping callbacks, back-channel logout, and federation gateways) block private, link-local, and cloud metadata IP ranges by default and disable HTTP redirects. Set `OIDC_BLOCK_LOOPBACK_OUTBOUND=true` in production to also forbid loopback (`127.0.0.1` / `::1` / `localhost`) outbound targets.
 
 ## Rotate secrets and keys
 

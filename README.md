@@ -4,7 +4,7 @@ A multi-tenant OpenID Connect / OAuth2 identity provider built in Rust on the st
 
 ## Features
 
-- **OIDC Core** — Authorization Code + PKCE, Client Credentials, Refresh Token, ID Tokens (RS256 / EdDSA)
+- **OIDC Core & FAPI 2.0** — Authorization Code + PKCE (`S256`), PAR, JAR, JARM, DPoP (RFC 9449), Mutual-TLS & certificate-bound tokens (RFC 8705), RFC 8693 Token Exchange (`act` + `run_id`), RFC 9068 `at+jwt` access tokens, Client Credentials, Refresh Token rotation with theft detection, and ID Tokens (`RS256` / `EdDSA` / `ML-DSA-65`). See the [mTLS guide](docs/mtls.md) and [OIDF Conformance guide](docs/oidf-conformance.md).
 - **Multi-Tenancy** — Per-realm users, clients, sessions, scopes, and branded login pages
 - **WASI 0.3 async** — Runs as a WASM component via `wasmtime serve` with no filesystem access
 - **Admin Console** — Native Web Components management UI (no React/Vue/Angular), primarily tested behind a same-origin proxy deployment
@@ -154,7 +154,11 @@ cargo build --release -p openid-connect-wasi --target wasm32-wasip3
 | `OIDC_SERVER_BIND_ADDRESS` | `0.0.0.0` | HTTP bind address |
 | `OIDC_SERVER_PORT` | `8080` | HTTP server port |
 | `OIDC_ISSUER` | `http://localhost:8080` | Base URL for OIDC issuer |
-| `OIDC_ENCRYPTION_KEY` | *(required)* | 64 hex chars / 32-byte key for session cookie HMAC and JWE encryption |
+| `OIDC_ENCRYPTION_KEY` | *(required)* | 64 hex chars / 32-byte key for HKDF-derived encryption, session cookie HMAC, and JWE encryption |
+| `OIDC_ENCRYPTION_KEY_PREVIOUS` | *(none)* | Optional comma-separated list of previous 64-hex keys for zero-downtime key rotation |
+| `OIDC_LOG_FORMAT` | `text` | Set to `json` for structured JSON request/application logs |
+| `OIDC_BLOCK_LOOPBACK_OUTBOUND` | `false` | Set to `true` in production to block outbound HTTP calls to loopback (`127.0.0.1`/`::1`/`localhost`) in addition to private/metadata IPs |
+| `OIDC_MTLS_TRUST_PROXY_CERT_HEADER` | `false` | Opt-in to trust proxy-forwarded RFC 8705 mTLS client certificate headers (`OIDC_MTLS_CERT_HEADER`, `OIDC_MTLS_VERIFY_HEADER`, `OIDC_MTLS_BASE_URL`) |
 | `OIDC_CORS_ORIGINS` | *(none)* | Comma-separated allowed CORS origins. This only affects backend CORS responses; it does not by itself make the admin UI cross-origin-ready. |
 | `OIDC_RATE_LIMIT_MODE` | `local` | `local` = in-process safety-net limiter, `proxy` / `upstream` = rely on gateway/CDN/global rate limiting, `off` = disable app-local limiting |
 | `OIDC_RATE_LIMIT_MAX` | `100` | Max requests per in-process rate-limit window when `OIDC_RATE_LIMIT_MODE=local` |

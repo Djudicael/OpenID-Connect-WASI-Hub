@@ -128,7 +128,7 @@ export class BaseComponent extends HTMLElement {
     } catch (err) {
       console.error(`Component render error in <${this.tagName.toLowerCase()}>:`, err);
       render(
-        html`<div class="error-boundary"><details><summary>Component Error</summary><pre>${err.message}\n${err.stack || ''}</pre></details></div>`,
+        html`<div class="error-boundary" role="alert"><p>An unexpected rendering error occurred.</p></div>`,
         this.shadowRoot
       );
     }

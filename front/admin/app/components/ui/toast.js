@@ -46,7 +46,7 @@ class Toast extends BaseComponent {
     return html`
       <div class="toast" role="alert">
         <span>${message}</span>
-        <button class="toast-close" @click=${() => this.remove()}>&times;</button>
+        <button class="toast-close" type="button" aria-label="Close notification" @click=${() => this.remove()}>&times;</button>
       </div>
     `;
   }

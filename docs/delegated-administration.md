@@ -53,13 +53,15 @@ Users inherit the permissions of every role assigned to their groups. Direct and
 | Workflows and history | `workflows:read` | `workflows:write`, `workflows:execute` |
 | Maintenance operations | — | `maintenance:execute` |
 
-`resource:*` grants every action for one area, such as `users:*`. The `admin` permission grants full administration across realms and should be limited to trusted full administrators.
+`resource:*` grants every action for one area, such as `users:*`. The `admin` permission grants full administration within the caller's realm; **cross-realm global administration is strictly restricted to user accounts in the `master` realm holding `admin` (or `*`)**.
 
 Organizations also support `organizations:view`, `organizations:manage`, and `organizations:members`. These can be restricted to one organization by including its ID, for example `organizations:<organization-id>:members`. See [Organizations](organizations.md#delegate-organization-administration).
 
-## Realm boundaries
+## Realm boundaries and privilege-escalation protection
 
-A delegated administrator can only access records in their own realm. Listing or opening a record from another realm returns **Forbidden**, even when the role contains the matching action permission. API keys are also restricted to the realm in which they were created.
+- **Strict tenant isolation**: A delegated administrator can only access records in their own realm. Listing or opening a record from another realm returns **Forbidden**, even when the role contains `admin` or the matching action permission. API keys are always restricted to the realm in which they were created and can never act as cross-realm global administrators.
+- **No self-escalation**: When creating or editing a role, assigning a role to a user, creating an API key, or impersonating a user, every granted or target permission must be a subset of the caller's own permissions (unless the caller is a `master` global administrator). For example, an administrator with `roles:write` cannot mint a role containing `admin`, and a holder of `api_keys:write` cannot issue an API key with broader scopes than their own.
+- **Scoped impersonation**: Impersonation tokens are signed by the target user's realm issuer and backed by a revocable session record.
 
 ## Troubleshooting
 

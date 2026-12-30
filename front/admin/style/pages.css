@@ -145,3 +145,16 @@
 .evaluation.allowed { background:#dcfce7; color:#166534; }
 .evaluation.denied { background:#fee2e2; color:#991b1b; }
 @media (max-width: 900px) { .grid-2 { grid-template-columns:1fr; } }
+
+/* Client posture, copy rows, mTLS warning & maintenance summary */
+.posture-badges, .profile-badges { display:flex; flex-wrap:wrap; gap:.375rem; margin:.5rem 0 1rem; }
+.profile-badges { margin-bottom:0; }
+.posture-badge { display:inline-flex; align-items:center; padding:.15rem .55rem; border-radius:9999px; font-size:.75rem; font-weight:600; border:1px solid transparent; }
+.posture-badge.success { background:#dcfce7; color:#166534; border-color:#bbf7d0; }
+.posture-badge.info { background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe; }
+.posture-badge.warn { background:#fef3c7; color:#92400e; border-color:#fde68a; }
+.posture-badge.neutral { background:#f1f5f9; color:#334155; border-color:#cbd5e1; }
+.copy-row { display:flex; gap:.5rem; align-items:center; }
+.copy-row .field-input { flex:1; }
+.mtls-warning { background:#fffbeb; border:1px solid #fde68a; color:#92400e; padding:.625rem .875rem; border-radius:var(--radius-sm); font-size:.8125rem; margin:.5rem 0 .75rem; }
+.results-summary { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1rem; }

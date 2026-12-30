@@ -33,9 +33,11 @@ class Input extends BaseComponent {
 
   template() {
     const { type, placeholder, value, label, name, required } = this._state;
+    const inputId = name ? `input-${name}` : 'input-field';
     return html`
-      ${label ? html`<label class="field-label">${label}${required ? html` <span style="color:var(--color-danger)">*</span>` : ''}</label>` : ''}
+      ${label ? html`<label class="field-label" for=${inputId}>${label}${required ? html` <span style="color:var(--color-danger)">*</span>` : ''}</label>` : ''}
       <input
+        id=${inputId}
         class="field-input"
         type=${type}
         name=${name}

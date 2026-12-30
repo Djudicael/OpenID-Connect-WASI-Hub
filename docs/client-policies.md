@@ -8,18 +8,20 @@ Open **Client Policies** in the administration console and select a realm.
 
 ## Create a security profile
 
-Open **Security profiles**, enter a name and choose the requirements to enforce. A profile can:
+Open **Security profiles**, enter a name and choose the requirements to enforce (or click **Load FAPI 2.0 preset** to populate the full FAPI 2.0 Security Profile baseline in one click). A profile can:
 
-- require PKCE;
+- require PKCE (`S256`);
 - require HTTPS redirect addresses, with an optional exception for local loopback addresses;
 - limit grant types, scopes, and client authentication methods;
 - require a public or confidential application;
 - limit the number of redirect addresses;
-- require pairwise subject identifiers.
+- require pairwise subject identifiers;
+- require mTLS certificate-bound access tokens (`cnf.x5t#S256`);
+- enforce the **FAPI 2.0 Security Profile** (confidential client, PKCE `S256`, HTTPS-only redirect URIs without loopback HTTP, `private_key_jwt` / `tls_client_auth` / `self_signed_tls_client_auth`, and sender-constrained tokens).
 
-Choose **Create profile**. Profiles are reusable, so a single baseline can be assigned to several policies.
+Choose **Create profile**. Profiles are reusable, display summary requirement badges in the list, and can be assigned to several policies.
 
-![The Client Policies page showing the Secure browser baseline profile and its requirements](assets/client-policies/security-profiles.png)
+![The Client Policies page showing the Secure browser baseline and FAPI 2.0 Security Profile with requirement badges](assets/client-policies/security-profiles.png)
 
 ## Create a policy
 

@@ -32,6 +32,7 @@ app.use((req, res, next) => {
   next();
 });
 
+app.use('/style', express.static(join(__dirname, 'dist/style')));
 app.use('/style', express.static(join(__dirname, 'style')));
 
 // Cache static JS assets (hashed filenames allow immutable caching)
@@ -58,7 +59,7 @@ app.get('/{*path}', (req, res) => {
   if (/\.(js|css|json|png|jpg|jpeg|gif|ico|svg|woff2?|ttf|eot)$/i.test(req.path)) {
     return res.status(404).send('Not Found');
   }
-  res.sendFile(join(__dirname, 'index.html'));
+  res.sendFile(join(__dirname, 'dist/index.html'));
 });
 
 const PORT = process.env.PORT || 3008;

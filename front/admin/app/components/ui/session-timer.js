@@ -49,7 +49,14 @@ class SessionTimer extends BaseComponent {
       return html`
         <div class="session-expired">
           <span>Your session has expired.</span>
-          <button class="refresh-btn" @click=${() => window.location.reload()}>Refresh</button>
+          <button class="refresh-btn" @click=${async () => {
+            const ok = await authService.refreshSession();
+            if (ok) {
+              this._checkSession();
+            } else {
+              window.location.href = '/login';
+            }
+          }}>Refresh</button>
         </div>
       `;
     }

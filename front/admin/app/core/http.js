@@ -49,7 +49,7 @@ export async function http(url, options = {}) {
     credentials: 'same-origin',
   };
 
-  if (authService.isAuthenticated()) {
+  if (authService.hasRefreshableSession()) {
     const token = await authService.getAccessToken();
     if (token) {
       opts.headers['Authorization'] = `Bearer ${token}`;
@@ -64,6 +64,18 @@ export async function http(url, options = {}) {
       throw err;
     }
     throw new HttpError(0, 'Network Error', { error: 'Network connection failed' });
+  }
+
+  // Retry once after refreshing when an expired/rotated access token returns 401.
+  if (response.status === 401 && !options._retriedAfterRefresh && authService.tokens?.refresh_token) {
+    const refreshed = await authService.refreshSession();
+    if (refreshed) {
+      const freshToken = await authService.getAccessToken();
+      if (freshToken) {
+        opts.headers['Authorization'] = `Bearer ${freshToken}`;
+        response = await fetch(fullUrl, opts);
+      }
+    }
   }
 
   if (!response.ok) {

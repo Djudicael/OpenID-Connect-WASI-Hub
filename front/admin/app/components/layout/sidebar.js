@@ -58,18 +58,22 @@ class Sidebar extends BaseComponent {
     const current = this._state.currentPath;
     const links = authService.hasAdminAccess() ? [...accountLinks, ...adminLinks] : accountLinks;
     return html`
-      <nav class="sidebar">
+      <nav class="sidebar" aria-label="Admin navigation">
         <div class="sidebar-brand">OIDC Hub</div>
         <ul class="sidebar-nav">
-          ${links.map(link => html`
-            <li>
-              <a
-                href=${link.path}
-                class=${link.path === current || (link.path !== '/' && current.startsWith(link.path)) ? 'active' : ''}
-                @click=${(e) => this._navigate(e, link.path)}
-              >${link.label}</a>
-            </li>
-          `)}
+          ${links.map(link => {
+            const isActive = link.path === current || (link.path !== '/' && current.startsWith(link.path));
+            return html`
+              <li>
+                <a
+                  href=${link.path}
+                  class=${isActive ? 'active' : ''}
+                  aria-current=${isActive ? 'page' : 'false'}
+                  @click=${(e) => this._navigate(e, link.path)}
+                >${link.label}</a>
+              </li>
+            `;
+          })}
         </ul>
       </nav>
     `;

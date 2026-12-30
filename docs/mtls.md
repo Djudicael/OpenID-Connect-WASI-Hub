@@ -17,8 +17,8 @@ Mutual-TLS is terminated at your reverse proxy (Nginx, Caddy, Traefik, HAProxy, 
 | Mode | `token_endpoint_auth_method` | How the client is verified |
 |---|---|---|
 | PKI Mutual-TLS (RFC 8705 §2.1) | `tls_client_auth` | Requires proxy CA verification (when `OIDC_MTLS_VERIFY_HEADER` is configured) and matches **exactly one** subject identifier: `tls_client_auth_subject_dn`, `tls_client_auth_san_dns`, `tls_client_auth_san_uri`, `tls_client_auth_san_ip`, or `tls_client_auth_san_email`. |
-| Self-Signed Mutual-TLS (RFC 8705 §2.2) | `self_signed_tls_client_auth` | Matches the presented X.509 certificate against the client's registered `jwks` (`x5c[0]`, `x5t#S256`, or RSA/Ed25519 public key). No shared CA is required. |
-| Certificate-Bound Access Tokens (RFC 8705 §3) | Any auth method with `tls_client_certificate_bound_access_tokens: true` | Embeds `cnf: {"x5t#S256": "<thumbprint>"}` in issued JWT access tokens (`token_type: "Bearer"`). `/oidc/userinfo`, `/realms/{realm}/protocol/openid-connect/userinfo`, and admin API calls reject requests whose client certificate does not match. |
+| Self-Signed Mutual-TLS (RFC 8705 §2.2) | `self_signed_tls_client_auth` | Matches the presented X.509 certificate against the client's registered `jwks` or dynamically fetched `jwks_uri` (`x5c[0]`, `x5t#S256`, or RSA/Ed25519 public key). No shared CA is required, and `jwks_uri` enables automatic key rotation. |
+| Certificate-Bound Access Tokens (RFC 8705 §3) | Any auth method with `tls_client_certificate_bound_access_tokens: true` | Embeds `cnf: {"x5t#S256": "<thumbprint>"}` in issued JWT access tokens (`token_type: "Bearer"`). `/oidc/userinfo`, `/realms/{realm}/protocol/openid-connect/userinfo`, `/oidc/account/*`, `/oidc/token` (Token Exchange), UMA protection APIs, and admin API calls reject requests whose client certificate does not match. |
 
 ## Prerequisites and runtime configuration
 
@@ -37,9 +37,11 @@ See [deploy/proxy-cookbook.md](../deploy/proxy-cookbook.md) for copy-ready Nginx
 2. Under **OIDC Settings**, set **Token Endpoint Auth Method** to `tls_client_auth` or `self_signed_tls_client_auth`.
 3. Under **Mutual-TLS (RFC 8705)**:
    - Enable **Certificate-Bound Access Tokens (`cnf.x5t#S256`)** to require the same client certificate when the token is used.
-   - For `tls_client_auth`, fill in **exactly one** of Subject DN, SAN DNS, SAN URI, SAN IP, or SAN Email.
-   - For `self_signed_tls_client_auth`, paste the client's PEM certificate in **Import PEM Certificate into Inline JWKS** and click **Add Certificate to Inline JWKS** (or edit **Inline JWKS (JSON)** directly).
-4. Click **Save Changes**.
+   - For `tls_client_auth`, fill in **exactly one** of Subject DN, SAN DNS, SAN URI, SAN IP, or SAN Email (the console warns immediately if zero or more than one identifier is configured).
+   - For `self_signed_tls_client_auth`, configure a `JWKS URI` for automatic key rotation, or paste the client's PEM certificate in **Import PEM Certificate into Inline JWKS** and click **Add Certificate to Inline JWKS**.
+4. Click **Save Changes**. The client's **Security Posture** badges at the top of the page confirm active mTLS authentication and certificate-bound tokens.
+
+![Mutual-TLS (RFC 8705) settings on a client detail page](assets/mtls/client-mtls.png)
 
 ## Troubleshooting
 

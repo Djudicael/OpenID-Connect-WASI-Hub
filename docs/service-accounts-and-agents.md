@@ -54,6 +54,39 @@ When an agent performs work on behalf of a person, obtain user authorization ins
 
 The resulting user token preserves user identity and consent. See [offline access](offline-access.md) and [CIBA](ciba.md) for their lifecycle rules.
 
+## Delegated token exchange (RFC 8693)
+
+When a broker or orchestrator exchanges a caller's token for a narrower downstream access token (for example, to scope an agent to a single execution run while preserving the actor audit trail), enable **Token Exchange (RFC 8693)** on the confidential broker client:
+
+1. Open **Clients**, select the broker client (or create a new **Confidential** client), and check **Token Exchange (RFC 8693)** (`urn:ietf:params:oauth:grant-type:token-exchange`).
+2. Configure strong client authentication (`tls_client_auth`, `self_signed_tls_client_auth`, or `private_key_jwt`) and enable **Certificate-Bound Access Tokens (`cnf.x5t#S256`)** if downstream services enforce mTLS token binding.
+3. Click **Save Changes**.
+
+Call the token endpoint (or the mTLS token endpoint alias) with `subject_token`, an optional `actor_token`, and an optional RFC 8707 `resource` URI:
+
+```sh
+curl --fail-with-body \
+  --cert broker.crt --key broker.key \
+  --header "Content-Type: application/x-www-form-urlencoded" \
+  --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
+  --data-urlencode "client_id=$BROKER_CLIENT_ID" \
+  --data-urlencode "subject_token=$SUBJECT_ACCESS_TOKEN" \
+  --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:access_token" \
+  --data-urlencode "actor_token=$ACTOR_ACCESS_TOKEN" \
+  --data-urlencode "actor_token_type=urn:ietf:params:oauth:token-type:access_token" \
+  --data-urlencode "resource=https://api.example.com/v1/organizations/$ORG_UUID/run-grants/$RUN_UUID" \
+  --data-urlencode "scope=secrets.read" \
+  "https://mtls.auth.example.com/realms/$REALM/protocol/openid-connect/token"
+```
+
+Security invariants enforced by the Hub on every exchange:
+
+- **Realm & session integrity**: `subject_token` must belong to the same realm as the broker client, and revoked or expired access-token sessions are rejected with `400 invalid_grant`.
+- **Nested actor chain (`act`, RFC 8693 §4.1)**: when a valid `actor_token` is supplied, the Hub verifies its signature, `exp`/`nbf`, issuer, and active session, then embeds `"act": { "sub": "<actor_sub>" }` (preserving any prior `act` chain up to a depth of 8). Invalid or expired actor tokens are rejected fail-closed with `400 invalid_grant`.
+- **Scoped run-grant projection (`run_id` / `org_id`)**: when `resource` matches `https://<host>[:port]/v1/organizations/<org_uuid>/run-grants/<run_uuid>` with canonical UUIDs, the Hub checks that `<org_uuid>` matches any existing `org_id` / `organization_id` claim on `subject_token` (otherwise failing closed with `400 invalid_grant`) and projects `run_id` and `org_id` into the exchanged access token. For any other `resource` URI, no `run_id` claim is injected.
+- **No scope escalation & preserved mTLS binding**: resulting scopes are strictly constrained to the client's allowed scopes, `issued_token_type` is `urn:ietf:params:oauth:token-type:access_token`, and mTLS `cnf.x5t#S256` binding is preserved on the issued token.
+- **RFC 9068 access token typing**: issued JWT access tokens carry `"typ": "at+jwt"` to prevent cross-token confusion with ID tokens or logout tokens.
+
 ## Agent administering the hub
 
 Client Credentials tokens are intended for application APIs. For an agent that creates users, runs workflows, or calls another hub administration endpoint, create a realm-scoped [administration API key](api-keys.md) with the smallest required permissions.

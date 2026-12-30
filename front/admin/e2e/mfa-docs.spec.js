@@ -8,8 +8,8 @@ function decodeBase32(value) {
   return Buffer.from(bytes);
 }
 
-function totp(secret) {
-  const step=Math.floor(Date.now()/1000/30); const counter=Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(step));
+function totp(secret, stepOffset = 0) {
+  const step=Math.floor(Date.now()/1000/30)+stepOffset; const counter=Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(step));
   const digest=createHmac('sha1',decodeBase32(secret)).update(counter).digest(); const offset=digest[19]&15;
   const value=(digest.readUInt32BE(offset)&0x7fffffff)%1_000_000; return String(value).padStart(6,'0');
 }
@@ -20,7 +20,7 @@ test('capture the multi-factor authentication guide',async({page,context})=>{
   await expect(page.getByRole('heading',{name:'Sign-in security'})).toBeVisible();
   await page.getByRole('button',{name:'Set up authenticator'}).click();
   const secret=(await page.locator('pre.api-key-raw').first().textContent()).trim();
-  await page.locator('input[autocomplete="one-time-code"]').fill(totp(secret));
+  await page.locator('input[autocomplete="one-time-code"]').fill(totp(secret, -1));
   await page.getByText('Verify and enable').click();
   await expect(page.getByText('Authenticator app enabled')).toBeVisible();
   const recoveryCode=(await page.locator('pre.api-key-raw').first().textContent()).trim().split('\n')[0];

@@ -24,12 +24,14 @@ test('create, edit, and delete policies from the console', async ({ page }) => {
   await page.getByRole('button', { name:'Update policy' }).click();
   await expect(page.getByText('Priority 25')).toBeVisible();
 
-  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name:'Delete' }).click();
+  await expect(page.locator('[role="dialog"][aria-label="Delete Client Policy"]')).toBeVisible();
+  await page.locator('c-modal[title="Delete Client Policy"] c-button:has-text("Confirm")').click();
   await expect(page.getByText(policyName, { exact:true })).toBeHidden();
   await page.getByRole('button', { name:'Security profiles' }).click();
-  page.once('dialog', dialog => dialog.accept());
   await page.getByText(profileName, { exact:true }).locator('xpath=ancestor::div[contains(@class,"list-card")]').getByRole('button', { name:'Delete' }).click();
+  await expect(page.locator('[role="dialog"][aria-label="Delete Security Profile"]')).toBeVisible();
+  await page.locator('c-modal[title="Delete Security Profile"] c-button:has-text("Confirm")').click();
   await expect(page.getByText(profileName, { exact:true })).toBeHidden();
 });
 
@@ -54,8 +56,9 @@ test('manage, evaluate, and document client policies', async ({ page }) => {
     const policies=(await call(`/api/realms/${realm.id}/client-policies`)).items;
     for(const p of policies.filter(x=>x.name==='Browser applications')) await call(`/api/realms/${realm.id}/client-policies/${p.id}`,{method:'DELETE'});
     const profiles=(await call(`/api/realms/${realm.id}/client-policy-profiles`)).items;
-    for(const p of profiles.filter(x=>x.name==='Secure browser baseline')) await call(`/api/realms/${realm.id}/client-policy-profiles/${p.id}`,{method:'DELETE'});
+    for(const p of profiles.filter(x=>x.name==='Secure browser baseline'||x.name==='FAPI 2.0 Security Profile')) await call(`/api/realms/${realm.id}/client-policy-profiles/${p.id}`,{method:'DELETE'});
     const profile=await call(`/api/realms/${realm.id}/client-policy-profiles`,{method:'POST',body:JSON.stringify({name:'Secure browser baseline',description:'Security requirements shared by browser applications',executors:[{type:'require_pkce'},{type:'secure_redirect_uris',allow_loopback_http:true},{type:'allowed_grant_types',values:['authorization_code','refresh_token']},{type:'allowed_scopes',values:['openid','profile','email']}]})});
+    await call(`/api/realms/${realm.id}/client-policy-profiles`,{method:'POST',body:JSON.stringify({name:'FAPI 2.0 Security Profile',description:'Enforces confidential clients, PKCE S256, HTTPS redirects, private_key_jwt or mTLS, and certificate-bound access tokens.',executors:[{type:'require_pkce'},{type:'secure_redirect_uris',allow_loopback_http:false},{type:'require_client_type',client_type:'confidential'},{type:'allowed_client_auth_methods',values:['private_key_jwt','tls_client_auth','self_signed_tls_client_auth']},{type:'require_certificate_bound_access_tokens'},{type:'fapi2_security_profile'}]})});
     const policy=await call(`/api/realms/${realm.id}/client-policies`,{method:'POST',body:JSON.stringify({name:'Browser applications',description:'Apply the browser baseline to every public application',enabled:true,priority:10,conditions:[{type:'client_type',client_type:'public'}],profile_ids:[profile.id]})});
     let client=(await call(`/api/clients?realm_id=${realm.id}&search=policy-demo-browser&limit=10`)).items.find(x=>x.client_id==='policy-demo-browser');
     if(!client) client=await call('/api/clients',{method:'POST',body:JSON.stringify({realm_id:realm.id,client_id:'policy-demo-browser',client_type:'public',name:'Customer portal',redirect_uris:['https://portal.example.test/callback'],allowed_scopes:['openid','profile'],allowed_grant_types:['authorization_code'],pkce_required:true})});
@@ -65,6 +68,7 @@ test('manage, evaluate, and document client policies', async ({ page }) => {
   await page.goto('/client-policies');
   await expect(page.getByText('Loading...')).toBeHidden();
   await expect(page.getByText('Secure browser baseline',{exact:true})).toBeVisible();
+  await expect(page.getByText('FAPI 2.0 Security Profile',{exact:true})).toBeVisible();
   if(process.env.UPDATE_DOC_SCREENSHOTS) await page.screenshot({path:'../../docs/assets/client-policies/security-profiles.png',fullPage:true});
 
   await page.getByRole('button',{name:'Policies',exact:true}).click();

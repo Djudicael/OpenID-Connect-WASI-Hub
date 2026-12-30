@@ -6,6 +6,7 @@
 
 const STORAGE_KEY = 'oidc_tokens';
 const STATE_KEY = 'oidc_state';
+const NONCE_KEY = 'oidc_nonce';
 const VERIFIER_KEY = 'oidc_code_verifier';
 
 class AuthService {
@@ -54,12 +55,17 @@ class AuthService {
     return Boolean(this.tokens && this.tokens.expires_at > Date.now());
   }
 
+  hasRefreshableSession() {
+    return Boolean(this.tokens && (this.tokens.expires_at > Date.now() || this.tokens.refresh_token));
+  }
+
   clearSession() {
     this.tokens = null;
     this._memoryTokens = null;
     this._refreshPromise = null;
     sessionStorage.removeItem(STORAGE_KEY);
     sessionStorage.removeItem(STATE_KEY);
+    sessionStorage.removeItem(NONCE_KEY);
     sessionStorage.removeItem(VERIFIER_KEY);
   }
 
@@ -196,10 +202,22 @@ class AuthService {
     return data;
   }
 
+  async refreshSession() {
+    if (!this.tokens?.refresh_token) return false;
+    try {
+      await this._refresh();
+      return this.isAuthenticated();
+    } catch {
+      return false;
+    }
+  }
+
   async login() {
     const state = this._randomString(32);
+    const nonce = this._randomString(32);
     const { verifier, challenge } = await this._generatePKCE();
     sessionStorage.setItem(STATE_KEY, state);
+    sessionStorage.setItem(NONCE_KEY, nonce);
     sessionStorage.setItem(VERIFIER_KEY, verifier);
 
     const url = new URL(`${this.config.authority}/authorize`, window.location.origin);
@@ -208,6 +226,7 @@ class AuthService {
     url.searchParams.set('response_type', this.config.response_type);
     url.searchParams.set('scope', this.config.scope);
     url.searchParams.set('state', state);
+    url.searchParams.set('nonce', nonce);
     url.searchParams.set('code_challenge', challenge);
     url.searchParams.set('code_challenge_method', 'S256');
 
@@ -218,6 +237,7 @@ class AuthService {
     const params = new URLSearchParams(window.location.search);
     const code = params.get('code');
     const state = params.get('state');
+    const callbackIss = params.get('iss');
     const error = params.get('error');
 
     if (error) {
@@ -237,6 +257,7 @@ class AuthService {
     if (!verifier) {
       throw new Error('Missing code verifier');
     }
+    const savedNonce = sessionStorage.getItem(NONCE_KEY);
 
     const response = await fetch(`${this.config.authority}/token`, {
       method: 'POST',
@@ -255,12 +276,28 @@ class AuthService {
       throw new Error(`Token exchange failed: ${response.status} ${body}`);
     }
 
-    this.tokens = await response.json();
+    const tokens = await response.json();
+    const idClaims = this._parseJwtClaims(tokens.id_token);
+    if (idClaims) {
+      if (savedNonce && idClaims.nonce !== savedNonce) {
+        throw new Error('Invalid ID token nonce');
+      }
+      if (callbackIss && idClaims.iss && callbackIss !== idClaims.iss) {
+        throw new Error('Mismatched authorization issuer (RFC 9207)');
+      }
+      const aud = Array.isArray(idClaims.aud) ? idClaims.aud : [idClaims.aud];
+      if (!aud.includes(this.config.client_id)) {
+        throw new Error('Invalid ID token audience');
+      }
+    }
+
+    this.tokens = tokens;
     this.tokens.expires_at = Date.now() + this.tokens.expires_in * 1000;
     this._saveTokens();
     await this._loadAdministrationAccess(this.tokens.access_token);
 
     sessionStorage.removeItem(STATE_KEY);
+    sessionStorage.removeItem(NONCE_KEY);
     sessionStorage.removeItem(VERIFIER_KEY);
 
     window.history.replaceState({}, '', '/');
@@ -315,10 +352,33 @@ class AuthService {
     }
   }
 
-  logout() {
+  async logout() {
+    const idTokenHint = this.tokens?.id_token || null;
+    const refreshToken = this.tokens?.refresh_token || null;
     this.clearSession();
-    const redirect = encodeURIComponent(window.location.origin);
-    window.location.href = `${this.config.authority}/logout?post_logout_redirect_uri=${redirect}`;
+    if (refreshToken) {
+      try {
+        await fetch(`${this.config.authority}/revoke`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            token: refreshToken,
+            token_type_hint: 'refresh_token',
+            client_id: this.config.client_id,
+          }),
+          credentials: 'same-origin',
+        });
+      } catch {
+        // Best-effort revocation before RP-initiated logout redirect
+      }
+    }
+    const params = new URLSearchParams({
+      post_logout_redirect_uri: window.location.origin,
+    });
+    if (idTokenHint) {
+      params.set('id_token_hint', idTokenHint);
+    }
+    window.location.href = `${this.config.authority}/logout?${params.toString()}`;
   }
 
   _randomString(length) {

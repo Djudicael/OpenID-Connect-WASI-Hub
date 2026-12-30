@@ -44,11 +44,13 @@ class ClientsPage extends BaseComponent {
 
   static get GRANT_TYPES() {
     return [
-      { value: 'urn:ietf:params:oauth:grant-type:uma-ticket', label: 'UMA Permission Ticket', desc: 'Issue RPT tokens from permission tickets' },
       { value: 'authorization_code', label: 'Authorization Code', desc: 'Standard web app flow (recommended)' },
       { value: 'refresh_token', label: 'Refresh Token', desc: 'Long-lived sessions' },
       { value: 'client_credentials', label: 'Client Credentials', desc: 'Server-to-server (no user)' },
+      { value: 'urn:ietf:params:oauth:grant-type:token-exchange', label: 'Token Exchange (RFC 8693)', desc: 'Delegation (act) and scoped run-grant token exchange' },
+      { value: 'urn:ietf:params:oauth:grant-type:jwt-bearer', label: 'JWT Bearer (RFC 7523)', desc: 'Exchange a signed client assertion for an access token' },
       { value: 'device_code', label: 'Device Code', desc: 'TVs, IoT, CLI apps' },
+      { value: 'urn:ietf:params:oauth:grant-type:uma-ticket', label: 'UMA Permission Ticket', desc: 'Issue RPT tokens from permission tickets' },
       { value: 'authorization_code_oidc', label: 'Auth Code + OIDC', desc: 'Authorization Code with OpenID Connect' },
     ];
   }
